@@ -1,0 +1,594 @@
+import { randomUUID } from 'node:crypto';
+import type {
+  ApiFormat,
+  AuditConfig,
+  AuditPreset,
+  AuditProgressEvent,
+  AuditReport,
+  DiscoveredModel,
+  ModelAuditReport,
+  ModelDiscoveryResult,
+  ProtocolProbeResult,
+  ProtocolSurface,
+} from './types.js';
+import { resolveEndpoints, endpointForFormat, normalizeBaseUrl } from './url-resolver.js';
+import { discoverModels, inferModelFamily } from './model-discovery.js';
+import { loadDubiasBankMeta } from './fingerprint/dubias-core.js';
+import { matchExpectedBankModel } from './fingerprint/expected-model.js';
+import { runAuxiliaryProbes } from './protocol/auxiliary.js';
+import { runModelProtocolSuites } from './protocol/runner.js';
+import { analyzeProviderFingerprint } from './protocol/provider-fingerprint.js';
+import { runAuthenticityAudit } from './fingerprint/authenticity.js';
+import { runPerformanceBenchmark } from './performance/benchmark.js';
+import { runStabilityAudit } from './stability/runner.js';
+import { runBoundarySuite } from './boundary/runner.js';
+import { executeInstrumentedRequest } from './http-client.js';
+import { gradeFromScore, summarizeUsageLedger, type UsageLedgerEntry } from './stats.js';
+
+export interface RunAuditCallbacks {
+  onProgress?: (event: AuditProgressEvent) => void;
+  signal?: AbortSignal;
+}
+
+function defaultModulesForPreset(preset: AuditPreset, overrides?: AuditConfig['modules']) {
+  const base = {
+    discovery: true,
+    protocol: true,
+    fingerprint: true,
+    tokenizer: preset !== 'quick',
+    antiDegradation: true,
+    performance: true,
+    stability: true,
+    boundary: true,
+  };
+  return { ...base, ...(overrides ?? {}) };
+}
+
+function defaultContextTiersForPreset(preset: AuditPreset, overrides?: AuditConfig['boundary']): number[] {
+  if (overrides?.contextTiers && overrides.contextTiers.length > 0) return overrides.contextTiers;
+  if (preset === 'quick') return [16_000];
+  if (preset === 'deep') return [16_000, 48_000, 96_000];
+  return [16_000, 48_000];
+}
+
+function defaultStabilityForPreset(preset: AuditPreset, overrides?: AuditConfig['stability']) {
+  const base =
+    preset === 'quick'
+      ? { sequentialCount: 3, burstWaves: 1, concurrency: 3, intervalMs: 200 }
+      : preset === 'deep'
+        ? { sequentialCount: 6, burstWaves: 3, concurrency: 4, intervalMs: 300 }
+        : { sequentialCount: 4, burstWaves: 2, concurrency: 3, intervalMs: 250 };
+  return { ...base, ...(overrides ?? {}) };
+}
+
+async function detectWorkingFormat(
+  baseUrl: string,
+  apiKey: string,
+  model: string,
+  preferred: AuditConfig['preferredProtocol'],
+  timeoutMs: number,
+  extraHeaders?: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<ApiFormat> {
+  if (preferred && preferred !== 'auto') return preferred;
+  const endpoints = resolveEndpoints(baseUrl);
+  const family = inferModelFamily(model);
+  const candidates: ApiFormat[] =
+    family === 'claude'
+      ? ['anthropic', 'openai', 'responses']
+      : family === 'gemini'
+        ? ['gemini', 'openai', 'responses']
+        : family === 'gpt'
+          ? ['responses', 'openai', 'anthropic']
+          : ['openai', 'responses', 'anthropic'];
+
+  for (const fmt of candidates) {
+    const headers: Record<string, string> = { Accept: 'application/json', ...(extraHeaders ?? {}) };
+    let body: unknown;
+    if (fmt === 'anthropic') {
+      headers['x-api-key'] = apiKey;
+      headers['anthropic-version'] = '2023-06-01';
+      body = { model, max_tokens: 8, messages: [{ role: 'user', content: 'OK' }] };
+    } else if (fmt === 'responses') {
+      headers.Authorization = `Bearer ${apiKey}`;
+      body = { model, input: 'OK', max_output_tokens: 16, store: false };
+    } else if (fmt === 'gemini') {
+      headers['x-goog-api-key'] = apiKey;
+      body = { contents: [{ role: 'user', parts: [{ text: 'OK' }] }], generationConfig: { maxOutputTokens: 8 } };
+    } else {
+      headers.Authorization = `Bearer ${apiKey}`;
+      body = { model, max_tokens: 8, messages: [{ role: 'user', content: 'OK' }] };
+    }
+    const res = await executeInstrumentedRequest({
+      method: 'POST',
+      url: endpointForFormat(endpoints, fmt, model, false),
+      format: fmt,
+      headers,
+      body,
+      apiKeyToRedact: apiKey,
+      timeoutMs: Math.min(timeoutMs, 25_000),
+      signal,
+    });
+    if (res.ok) return fmt;
+  }
+  return candidates[0];
+}
+
+function computeModelOverallScore(report: Omit<ModelAuditReport, 'overallScore' | 'overallGrade'>): number {
+  const parts: { score: number; weight: number }[] = [];
+
+  if (report.protocolSummary.overallCompatibilityScore !== null) {
+    let protoScore = report.protocolSummary.overallCompatibilityScore;
+    if (report.protocolSummary.multimodalMatrix?.silentDropDetected) protoScore = Math.max(0, protoScore - 10);
+    parts.push({ score: protoScore, weight: 0.28 });
+  }
+  if (report.authenticity && report.authenticity.overallVerdict !== 'not_run') {
+    parts.push({ score: report.authenticity.confidenceScore, weight: 0.35 });
+  }
+  if (report.stability && report.stability.totalRequests > 0) {
+    parts.push({ score: report.stability.stabilityScore, weight: 0.16 });
+  }
+  if (report.boundary && report.boundary.probes.length > 0) {
+    parts.push({ score: report.boundary.score, weight: 0.1 });
+  }
+  if (report.performance && report.performance.sampleCount > 0) {
+    let perfScore = report.performance.successRatePct;
+    if (report.performance.bufferedStreamCount > 0) perfScore -= 15;
+    if ((report.performance.ttftMs.p50 ?? 0) > 8000) perfScore -= 10;
+    else if ((report.performance.ttftMs.p50 ?? 0) > 4000) perfScore -= 5;
+    parts.push({ score: Math.max(0, Math.min(100, perfScore)), weight: 0.11 });
+  }
+
+  if (parts.length === 0) return 0;
+  const totalWeight = parts.reduce((s, p) => s + p.weight, 0);
+  return Math.round(parts.reduce((s, p) => s + p.score * (p.weight / totalWeight), 0));
+}
+
+export async function runFullAudit(
+  config: AuditConfig,
+  callbacks: RunAuditCallbacks = {},
+  existingRunId?: string,
+): Promise<AuditReport> {
+  const runId = existingRunId ?? `audit-${randomUUID().slice(0, 12)}`;
+  const startedAt = new Date().toISOString();
+  const t0 = performance.now();
+  const preset: AuditPreset = config.preset ?? 'standard';
+  const modules = defaultModulesForPreset(preset, config.modules);
+  const timeoutMs = config.timeoutMs ?? 90_000;
+  const endpoints = resolveEndpoints(config.baseUrl);
+  const dubiasMeta = loadDubiasBankMeta();
+
+  let completedSteps = 0;
+  let totalSteps = 2; // discovery + auxiliary baseline
+
+  const emitProgress = (
+    phase: AuditProgressEvent['phase'],
+    message: string,
+    extra?: { model?: string; probeId?: string; detail?: Record<string, unknown>; advance?: boolean },
+  ) => {
+    if (extra?.advance) completedSteps += 1;
+    const percent = Math.min(99, Math.round((completedSteps / Math.max(1, totalSteps)) * 100));
+    callbacks.onProgress?.({
+      runId,
+      timestamp: new Date().toISOString(),
+      phase,
+      model: extra?.model,
+      probeId: extra?.probeId,
+      message,
+      completedSteps,
+      totalSteps,
+      percent: phase === 'complete' ? 100 : percent,
+      detail: extra?.detail,
+    });
+  };
+
+  emitProgress('init', `初始化检测任务 (${preset} 模式) -> ${endpoints.rootUrl}`);
+
+  const globalLedger: UsageLedgerEntry[] = [];
+  let discovery: ModelDiscoveryResult | undefined;
+
+  // 1. Model Discovery
+  if (modules.discovery && !callbacks.signal?.aborted) {
+    emitProgress('discovery', `正在拉取模型列表 (${endpoints.modelsListOpenAI})...`);
+    discovery = await discoverModels({
+      baseUrl: config.baseUrl,
+      apiKey: config.apiKey,
+      timeoutMs,
+      signal: callbacks.signal,
+      extraHeaders: config.extraHeaders,
+      matchExpectedBankCategory: (id) =>
+        matchExpectedBankModel(
+          id,
+          dubiasMeta.models.map((m) => ({ id: m.id, displayName: m.display_name })),
+        ),
+    });
+    emitProgress('discovery', `发现 ${discovery.totalCount} 个可用模型`, {
+      advance: true,
+      detail: { totalModels: discovery.totalCount, families: discovery.families },
+    });
+  }
+
+  // Determine target models (supports 'all' / '*' to audit every discovered model!)
+  let targetModels = (config.models ?? []).map((m) => m.trim()).filter(Boolean);
+  const wantsAllModels = targetModels.some((m) => m.toLowerCase() === 'all' || m === '*');
+  if (wantsAllModels && discovery && discovery.models.length > 0) {
+    targetModels = discovery.models.map((m) => m.id);
+  } else if (targetModels.length === 0 && discovery && discovery.models.length > 0) {
+    // Pick the first model in fingerprint bank if available, otherwise first discovered model
+    const preferred = discovery.models.find((m) => m.inFingerprintBank) ?? discovery.models[0];
+    targetModels = [preferred.id];
+  }
+
+  const targetSurfaces: ProtocolSurface[] =
+    config.protocolSurfaces && config.protocolSurfaces.length > 0
+      ? config.protocolSurfaces
+      : ['auxiliary', 'openai_chat', 'openai_responses', 'anthropic_messages', 'gemini_native'];
+
+  const stabilityCfg = defaultStabilityForPreset(preset, config.stability);
+  const stabilityPlannedCount = modules.stability
+    ? stabilityCfg.sequentialCount + stabilityCfg.burstWaves * stabilityCfg.concurrency
+    : 0;
+  const contextTiers = defaultContextTiersForPreset(preset, config.boundary);
+  const boundaryPlannedCount = modules.boundary ? contextTiers.length + 3 : 0;
+
+  const perModelSteps =
+    (modules.protocol ? 22 : 0) +
+    (modules.fingerprint ? 4 : 0) +
+    (modules.tokenizer ? 3 : 0) +
+    (modules.antiDegradation ? (preset === 'quick' ? 3 : 5) : 0) +
+    (modules.performance ? (config.benchmarkSamples ?? (preset === 'quick' ? 3 : preset === 'deep' ? 6 : 4)) : 0) +
+    stabilityPlannedCount +
+    boundaryPlannedCount;
+  totalSteps = 2 + Math.max(1, targetModels.length) * Math.max(1, perModelSteps);
+
+  // 2. Gateway Auxiliary Probes (run once per baseUrl using first target model)
+  let auxiliaryProbes: ProtocolProbeResult[] = [];
+  if (modules.protocol && targetSurfaces.includes('auxiliary') && !callbacks.signal?.aborted) {
+    emitProgress('auxiliary', '正在探测网关发现、鉴权、边界与伴随协议接口...');
+    auxiliaryProbes = await runAuxiliaryProbes(
+      {
+        baseUrl: config.baseUrl,
+        apiKey: config.apiKey,
+        model: targetModels[0] ?? '',
+        endpoints,
+        preset,
+        timeoutMs,
+        includeCacheProbes: false,
+        includeVisionProbes: false,
+        includeForensicProbes: false,
+        extraHeaders: config.extraHeaders,
+        signal: callbacks.signal,
+      },
+      (probe) => {
+        emitProgress('auxiliary', `[${probe.status.toUpperCase()}] ${probe.name}`, {
+          probeId: probe.id,
+          advance: true,
+        });
+      },
+    );
+    for (const p of auxiliaryProbes) {
+      for (const t of p.turns) {
+        if (t.usage) {
+          globalLedger.push({
+            module: 'auxiliary',
+            model: targetModels[0] ?? '',
+            success: t.httpStatus >= 200 && t.httpStatus < 300,
+            usage: t.usage,
+          });
+        }
+      }
+    }
+  }
+
+  // 3. Per-Model Full Quality Audit
+  const modelReports: ModelAuditReport[] = [];
+  const discoveredById = new Map<string, DiscoveredModel>((discovery?.models ?? []).map((m) => [m.id, m]));
+
+  for (const modelId of targetModels) {
+    if (callbacks.signal?.aborted) break;
+    const modelStart = performance.now();
+    const modelStartedAt = new Date().toISOString();
+    const modelLedger: UsageLedgerEntry[] = [];
+    const discoveredMeta = discoveredById.get(modelId);
+    const family = discoveredMeta?.family ?? inferModelFamily(modelId);
+
+    const includeCacheProbes = config.includeCacheProbes ?? preset !== 'quick';
+    // Always run unfakeable OCR vision check across all supported protocols (catches HTTP 200 silent image drop!)
+    const includeVisionProbes = config.includeVisionProbes ?? true;
+    const includeForensicProbes = config.includeForensicProbes ?? true;
+
+    let protocolSurfacesResult: Awaited<ReturnType<typeof runModelProtocolSuites>> | undefined;
+    if (modules.protocol) {
+      emitProgress('protocol', `开始检测 ${modelId} 多协议兼容性矩阵...`, { model: modelId });
+      protocolSurfacesResult = await runModelProtocolSuites(
+        {
+          baseUrl: config.baseUrl,
+          apiKey: config.apiKey,
+          model: modelId,
+          endpoints,
+          preset,
+          timeoutMs,
+          includeCacheProbes,
+          includeVisionProbes,
+          includeForensicProbes,
+          extraHeaders: config.extraHeaders,
+          signal: callbacks.signal,
+        },
+        targetSurfaces,
+        (probe) => {
+          emitProgress('protocol', `[${modelId}] ${probe.surface} · ${probe.name} -> ${probe.status.toUpperCase()}`, {
+            model: modelId,
+            probeId: probe.id,
+            advance: true,
+          });
+        },
+      );
+      for (const u of protocolSurfacesResult.usageEntries) {
+        const entry: UsageLedgerEntry = {
+          module: u.module,
+          model: modelId,
+          success: u.success,
+          pureText: u.pureText,
+          label: u.label,
+          usage: u.usage,
+        };
+        modelLedger.push(entry);
+        globalLedger.push(entry);
+      }
+    }
+
+    // Choose best verified protocol for authenticity & performance tests
+    const primaryProtocol: ApiFormat =
+      config.preferredProtocol && config.preferredProtocol !== 'auto'
+        ? config.preferredProtocol
+        : protocolSurfacesResult?.bestFormatForModel ??
+          (await detectWorkingFormat(
+            config.baseUrl,
+            config.apiKey,
+            modelId,
+            config.preferredProtocol,
+            timeoutMs,
+            config.extraHeaders,
+            callbacks.signal,
+          ));
+
+    // 3b. 4-Layer Authenticity & Anti-Degradation Audit
+    let authenticityReport: ModelAuditReport['authenticity'];
+    if ((modules.fingerprint || modules.tokenizer || modules.antiDegradation) && !callbacks.signal?.aborted) {
+      const auth = await runAuthenticityAudit({
+        baseUrl: config.baseUrl,
+        apiKey: config.apiKey,
+        model: modelId,
+        format: primaryProtocol,
+        reasoningEffort: config.reasoningEffort,
+        runFingerprint: modules.fingerprint,
+        runTokenizer: modules.tokenizer,
+        runAntiDegradation: modules.antiDegradation,
+        quickAntiDegradation: preset === 'quick',
+        protocolForensics: protocolSurfacesResult?.forensics,
+        timeoutMs,
+        signal: callbacks.signal,
+        extraHeaders: config.extraHeaders,
+        onProgress: (phase, msg) =>
+          emitProgress(phase, `[${modelId}] ${msg}`, { model: modelId, advance: true }),
+      });
+      authenticityReport = auth.report;
+      for (const u of auth.usageEntries) {
+        const entry: UsageLedgerEntry = {
+          module: u.module,
+          model: modelId,
+          success: u.success,
+          pureText: u.module === 'fingerprint' && (u.usage?.reasoningTokens ?? 0) === 0,
+          label: u.module,
+          usage: u.usage,
+        };
+        modelLedger.push(entry);
+        globalLedger.push(entry);
+      }
+    }
+
+    // 3c. Streaming Latency (TTFT / TPOT / ITL / TPS) Benchmark
+    let performanceReport: ModelAuditReport['performance'];
+    if (modules.performance && !callbacks.signal?.aborted) {
+      const sampleCount = config.benchmarkSamples ?? (preset === 'quick' ? 3 : preset === 'deep' ? 6 : 4);
+      emitProgress('performance', `[${modelId}] 开始流式首 Token / 单 Token 耗时基准测试 (${sampleCount} 轮)...`, {
+        model: modelId,
+      });
+      const perf = await runPerformanceBenchmark({
+        baseUrl: config.baseUrl,
+        apiKey: config.apiKey,
+        model: modelId,
+        format: primaryProtocol,
+        samples: sampleCount,
+        timeoutMs,
+        signal: callbacks.signal,
+        extraHeaders: config.extraHeaders,
+        onSample: (sample) =>
+          emitProgress(
+            'performance',
+            `[${modelId}] 压测样本 #${sample.index}/${sampleCount} (${sample.promptProfile}): TTFT=${sample.ttftMs ?? '-'}ms, TPOT=${sample.tpotMs ?? '-'}ms/tok, ${sample.tokensPerSecond ?? '-'} tok/s`,
+            { model: modelId, advance: true },
+          ),
+      });
+      performanceReport = perf.report;
+      for (let pi = 0; pi < perf.usages.length; pi += 1) {
+        const u = perf.usages[pi];
+        const entry: UsageLedgerEntry = {
+          module: 'performance',
+          model: modelId,
+          success: u.success,
+          pureText: (u.usage?.reasoningTokens ?? 0) === 0,
+          label: `perf.sample_${pi + 1}`,
+          usage: u.usage,
+        };
+        modelLedger.push(entry);
+        globalLedger.push(entry);
+      }
+    }
+
+    // 3d. API Stability & Concurrency Burst Stress Audit
+    let stabilityReport: ModelAuditReport['stability'];
+    if (modules.stability && !callbacks.signal?.aborted) {
+      emitProgress(
+        'stability',
+        `[${modelId}] 开始 API 稳定性与并发压测 (${stabilityCfg.sequentialCount} 串行基线 + ${stabilityCfg.burstWaves}×${stabilityCfg.concurrency} 并发波)...`,
+        { model: modelId },
+      );
+      const stab = await runStabilityAudit({
+        baseUrl: config.baseUrl,
+        apiKey: config.apiKey,
+        model: modelId,
+        format: primaryProtocol,
+        sequentialCount: stabilityCfg.sequentialCount,
+        burstWaves: stabilityCfg.burstWaves,
+        concurrency: stabilityCfg.concurrency,
+        intervalMs: stabilityCfg.intervalMs,
+        timeoutMs: Math.min(timeoutMs, 60_000),
+        signal: callbacks.signal,
+        extraHeaders: config.extraHeaders,
+        onProbe: (probe, total) =>
+          emitProgress(
+            'stability',
+            `[${modelId}] 稳定性探针 ${probe.index}/${total} (${probe.phase === 'burst' ? `并发W${probe.wave}#${probe.slot}` : '串行基线'}): ${probe.ok ? `OK ${probe.totalMs}ms (TTFT ${probe.ttftMs ?? '-'}ms)` : `FAIL HTTP ${probe.httpStatus} ${probe.errorCategory ?? ''}`}`,
+            { model: modelId, advance: true },
+          ),
+      });
+      stabilityReport = stab.report;
+      for (let si = 0; si < stab.usages.length; si += 1) {
+        const u = stab.usages[si];
+        const entry: UsageLedgerEntry = {
+          module: 'stability',
+          model: modelId,
+          success: u.success,
+          pureText: (u.usage?.reasoningTokens ?? 0) === 0,
+          label: `stability.probe_${si + 1}`,
+          usage: u.usage,
+        };
+        modelLedger.push(entry);
+        globalLedger.push(entry);
+      }
+    }
+
+    // 3e. Boundary & Extreme Edge-Case Suite (Stepped Long Context, Timeout Recovery, Truncation, Unicode)
+    let boundaryReport: ModelAuditReport['boundary'];
+    if (modules.boundary && !callbacks.signal?.aborted) {
+      emitProgress(
+        'boundary',
+        `[${modelId}] 开始边界与极限场景测试 (超长上下文 ${contextTiers.map((n) => `${Math.round(n / 1000)}k`).join('/')}, 超时恢复, 截断信号, Unicode)...`,
+        { model: modelId },
+      );
+      const bnd = await runBoundarySuite({
+        baseUrl: config.baseUrl,
+        apiKey: config.apiKey,
+        model: modelId,
+        format: primaryProtocol,
+        contextTiers,
+        timeoutMs,
+        signal: callbacks.signal,
+        extraHeaders: config.extraHeaders,
+        onProgress: (msg) => emitProgress('boundary', `[${modelId}] ${msg}`, { model: modelId, advance: true }),
+      });
+      boundaryReport = bnd.report;
+      for (const u of bnd.usages) {
+        const entry: UsageLedgerEntry = {
+          module: 'boundary',
+          model: modelId,
+          success: u.success,
+          pureText: u.pureText,
+          label: u.label,
+          usage: u.usage,
+        };
+        modelLedger.push(entry);
+        globalLedger.push(entry);
+      }
+    }
+
+    // Aggregate protocol summary
+    const surfaces = protocolSurfacesResult?.surfaces ?? [];
+    const supportedSurfaces = protocolSurfacesResult?.supportedSurfaces ?? [];
+    const totalProbes = surfaces.reduce((s, sf) => s + sf.total, 0);
+    const passed = surfaces.reduce((s, sf) => s + sf.passed, 0);
+    const failed = surfaces.reduce((s, sf) => s + sf.failed, 0);
+    const warned = surfaces.reduce((s, sf) => s + sf.warned, 0);
+    const unsupported = surfaces.reduce((s, sf) => s + sf.unsupported, 0);
+    const skipped = surfaces.reduce((s, sf) => s + sf.skipped, 0);
+
+    const supportedScores = surfaces
+      .filter((s) => s.supported && s.compatibilityScore !== null)
+      .map((s) => s.compatibilityScore as number);
+    const overallCompatibilityScore =
+      supportedScores.length > 0
+        ? Math.round(supportedScores.reduce((a, b) => a + b, 0) / supportedScores.length)
+        : surfaces.length > 0
+          ? 0
+          : null;
+
+    const modelUsage = summarizeUsageLedger(modelLedger, modelId);
+    const providerFingerprint =
+      surfaces.length > 0 || auxiliaryProbes.length > 0
+        ? analyzeProviderFingerprint({
+            baseUrl: config.baseUrl,
+            model: modelId,
+            family,
+            discovery,
+            auxiliaryProbes,
+            surfaces,
+          })
+        : undefined;
+
+    const partialReport: Omit<ModelAuditReport, 'overallScore' | 'overallGrade'> = {
+      model: modelId,
+      displayName: discoveredMeta?.displayName,
+      family,
+      primaryProtocol,
+      startedAt: modelStartedAt,
+      finishedAt: new Date().toISOString(),
+      durationMs: Math.round(performance.now() - modelStart),
+      protocolSummary: {
+        supportedSurfaces,
+        totalProbes,
+        passed,
+        failed,
+        warned,
+        unsupported,
+        skipped,
+        overallCompatibilityScore,
+        surfaces,
+        providerFingerprint,
+        multimodalMatrix: protocolSurfacesResult?.multimodalMatrix,
+      },
+      authenticity: authenticityReport,
+      performance: performanceReport,
+      stability: stabilityReport,
+      boundary: boundaryReport,
+      usage: modelUsage,
+    };
+
+    const overallScore = computeModelOverallScore(partialReport);
+    modelReports.push({
+      ...partialReport,
+      overallScore,
+      overallGrade: gradeFromScore(overallScore),
+    });
+  }
+
+  const sanitizedBaseUrl = normalizeBaseUrl(config.baseUrl).href.replace(/\/+$/, '');
+  const finishedAt = new Date().toISOString();
+  const report: AuditReport = {
+    id: runId,
+    schemaVersion: 'model-check.report.v1',
+    createdAt: startedAt,
+    finishedAt,
+    durationMs: Math.round(performance.now() - t0),
+    baseUrl: sanitizedBaseUrl,
+    preset,
+    status: callbacks.signal?.aborted ? 'cancelled' : 'completed',
+    discovery,
+    auxiliaryProbes,
+    models: modelReports,
+    totalUsage: summarizeUsageLedger(globalLedger),
+  };
+
+  emitProgress('complete', `检测完成！总耗时 ${(report.durationMs / 1000).toFixed(1)}s，总消耗 ${report.totalUsage.totalTokens} tokens`);
+  return report;
+}

@@ -1,0 +1,68 @@
+{
+  "name": "model-check",
+  "version": "1.0.0",
+  "description": "Comprehensive LLM quality, authenticity (anti-spoofing / anti-degradation), multi-protocol compatibility, stability, boundary, token billing, and streaming latency (TTFT / TPOT) auditing suite.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kayaklee/ModelCheck.git"
+  },
+  "homepage": "https://github.com/kayaklee/ModelCheck#readme",
+  "bugs": {
+    "url": "https://github.com/kayaklee/ModelCheck/issues"
+  },
+  "keywords": [
+    "llm",
+    "ai",
+    "model-audit",
+    "fingerprint",
+    "anti-spoofing",
+    "anti-degradation",
+    "openai",
+    "anthropic",
+    "gemini",
+    "ttft",
+    "tpot",
+    "benchmark",
+    "api-testing"
+  ],
+  "bin": {
+    "model-check": "./dist/cli/index.js"
+  },
+  "scripts": {
+    "dev": "concurrently -k \"tsx watch src/server/index.ts\" \"vite\"",
+    "dev:server": "tsx watch src/server/index.ts",
+    "dev:web": "vite",
+    "cli": "tsx src/cli/index.ts",
+    "build": "tsc -p tsconfig.server.json && cp src/core/fingerprint/modeltrace-core.js dist/core/fingerprint/modeltrace-core.js && vite build",
+    "start": "node dist/server/index.js",
+    "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "install-skill": "mkdir -p ~/.gemini/config/skills && rm -rf ~/.gemini/config/skills/model-check && cp -R .agents/skills/model-check ~/.gemini/config/skills/model-check && pwd > ~/.gemini/config/skills/model-check/.project-dir && chmod +x ~/.gemini/config/skills/model-check/scripts/model-check.sh && echo 'Installed global skill -> ~/.gemini/config/skills/model-check'"
+  },
+  "dependencies": {
+    "commander": "^13.1.0",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "recharts": "^2.15.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.9",
+    "@types/node": "^22.13.5",
+    "@types/react": "^19.0.10",
+    "@types/react-dom": "^19.0.4",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.2",
+    "tailwindcss": "^4.0.9",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.7"
+  }
+}

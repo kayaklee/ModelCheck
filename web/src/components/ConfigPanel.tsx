@@ -1,0 +1,505 @@
+import { useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Eye,
+  EyeOff,
+  Loader2,
+  Play,
+  RefreshCw,
+  Search,
+  Square,
+  SlidersHorizontal,
+} from 'lucide-react';
+import type {
+  ApiFormat,
+  AuditConfig,
+  AuditPreset,
+  DiscoveredModel,
+  ProtocolSurface,
+} from '../types';
+
+interface ConfigPanelProps {
+  baseUrl: string;
+  apiKey: string;
+  onBaseUrlChange: (v: string) => void;
+  onApiKeyChange: (v: string) => void;
+  discoveredModels: DiscoveredModel[];
+  discovering: boolean;
+  discoverError?: string;
+  onDiscover: () => void;
+  selectedModels: string[];
+  onSelectedModelsChange: (models: string[]) => void;
+  running: boolean;
+  onStartAudit: (config: AuditConfig) => void;
+  onCancelAudit: () => void;
+  collapsed: boolean;
+  onToggleCollapse: () => void;
+}
+
+const ALL_SURFACES: { id: ProtocolSurface; label: string }[] = [
+  { id: 'auxiliary', label: '发现/鉴权/伴随接口' },
+  { id: 'openai_chat', label: 'OpenAI Chat' },
+  { id: 'openai_responses', label: 'OpenAI Responses' },
+  { id: 'anthropic_messages', label: 'Anthropic Messages' },
+  { id: 'gemini_native', label: 'Gemini Native' },
+];
+
+export function ConfigPanel(props: ConfigPanelProps) {
+  const [showKey, setShowKey] = useState(false);
+  const [customModel, setCustomModel] = useState('');
+  const [modelFilter, setModelFilter] = useState('');
+  const [preset, setPreset] = useState<AuditPreset>('standard');
+  const [preferredProtocol, setPreferredProtocol] = useState<'auto' | ApiFormat>('auto');
+  const [surfaces, setSurfaces] = useState<ProtocolSurface[]>(ALL_SURFACES.map((s) => s.id));
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
+  const [modProtocol, setModProtocol] = useState(true);
+  const [modFingerprint, setModFingerprint] = useState(true);
+  const [modTokenizer, setModTokenizer] = useState(true);
+  const [modDegradation, setModDegradation] = useState(true);
+  const [modPerformance, setModPerformance] = useState(true);
+  const [modStability, setModStability] = useState(true);
+  const [modBoundary, setModBoundary] = useState(true);
+  const [includeCache, setIncludeCache] = useState(true);
+  const [includeVision, setIncludeVision] = useState(true);
+  const [includeForensics, setIncludeForensics] = useState(true);
+  const [benchmarkSamples, setBenchmarkSamples] = useState(4);
+  const [stabilityConcurrency, setStabilityConcurrency] = useState(3);
+  const [stabilityWaves, setStabilityWaves] = useState(2);
+
+  const applyPreset = (p: AuditPreset) => {
+    setPreset(p);
+    if (p === 'quick') {
+      setModTokenizer(false);
+      setIncludeCache(false);
+      setIncludeVision(true);
+      setBenchmarkSamples(3);
+      setStabilityConcurrency(3);
+      setStabilityWaves(1);
+    } else if (p === 'standard') {
+      setModTokenizer(true);
+      setIncludeCache(true);
+      setIncludeVision(true);
+      setIncludeForensics(true);
+      setBenchmarkSamples(4);
+      setStabilityConcurrency(3);
+      setStabilityWaves(2);
+    } else {
+      setModTokenizer(true);
+      setIncludeCache(true);
+      setIncludeVision(true);
+      setIncludeForensics(true);
+      setBenchmarkSamples(6);
+      setStabilityConcurrency(4);
+      setStabilityWaves(3);
+    }
+  };
+
+  const toggleModel = (id: string) => {
+    if (props.selectedModels.includes(id)) {
+      props.onSelectedModelsChange(props.selectedModels.filter((m) => m !== id));
+    } else {
+      props.onSelectedModelsChange([...props.selectedModels, id]);
+    }
+  };
+
+  const addCustomModel = () => {
+    const trimmed = customModel.trim();
+    if (!trimmed) return;
+    if (!props.selectedModels.includes(trimmed)) {
+      props.onSelectedModelsChange([...props.selectedModels, trimmed]);
+    }
+    setCustomModel('');
+  };
+
+  const toggleSurface = (s: ProtocolSurface) => {
+    if (surfaces.includes(s)) setSurfaces(surfaces.filter((x) => x !== s));
+    else setSurfaces([...surfaces, s]);
+  };
+
+  const handleSubmit = () => {
+    if (!props.baseUrl.trim() || !props.apiKey.trim()) return;
+    const models = [...props.selectedModels];
+    if (customModel.trim() && !models.includes(customModel.trim())) {
+      models.push(customModel.trim());
+    }
+    props.onStartAudit({
+      baseUrl: props.baseUrl.trim(),
+      apiKey: props.apiKey.trim(),
+      models: models.length > 0 ? models : undefined,
+      preset,
+      preferredProtocol,
+      protocolSurfaces: surfaces,
+      benchmarkSamples,
+      stability: {
+        concurrency: stabilityConcurrency,
+        burstWaves: stabilityWaves,
+      },
+      includeCacheProbes: includeCache,
+      includeVisionProbes: includeVision,
+      includeForensicProbes: includeForensics,
+      modules: {
+        discovery: true,
+        protocol: modProtocol,
+        fingerprint: modFingerprint,
+        tokenizer: modTokenizer,
+        antiDegradation: modDegradation,
+        performance: modPerformance,
+        stability: modStability,
+        boundary: modBoundary,
+      },
+    });
+  };
+
+  const filteredDiscovered = props.discoveredModels.filter((m) => {
+    if (!modelFilter.trim()) return true;
+    const q = modelFilter.toLowerCase();
+    return m.id.toLowerCase().includes(q) || (m.displayName ?? '').toLowerCase().includes(q) || m.family.includes(q);
+  });
+
+  return (
+    <section className="mc-surface rounded-xl overflow-hidden">
+      <div
+        className="flex items-center justify-between px-5 py-3.5 cursor-pointer select-none border-b border-slate-800/70"
+        onClick={props.onToggleCollapse}
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <span className="text-sm font-semibold">目标接入点与检测配置</span>
+          {props.collapsed && props.baseUrl && (
+            <span className="text-xs font-mono text-slate-400 truncate max-w-md">
+              {props.baseUrl} · {props.selectedModels.length > 0 ? props.selectedModels.join(', ') : '自动选模'} · {preset}
+            </span>
+          )}
+        </div>
+        <button type="button" className="text-slate-400 hover:text-slate-200 p-1">
+          {props.collapsed ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
+        </button>
+      </div>
+
+      {!props.collapsed && (
+        <div className="p-5 space-y-5">
+          {/* Base URL + API Key */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            <div className="lg:col-span-6 space-y-1.5">
+              <label className="text-xs font-medium text-slate-400">API Base URL</label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={props.baseUrl}
+                  onChange={(e) => props.onBaseUrlChange(e.target.value)}
+                  placeholder="https://api.example.com 或 https://gateway.example.com/api"
+                  className="flex-1 h-9 px-3 rounded-lg mc-subtle text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                />
+                <button
+                  type="button"
+                  disabled={props.discovering || !props.baseUrl.trim() || !props.apiKey.trim()}
+                  onClick={props.onDiscover}
+                  className="h-9 px-3 rounded-lg border border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                >
+                  {props.discovering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                  拉取模型列表
+                </button>
+              </div>
+            </div>
+
+            <div className="lg:col-span-6 space-y-1.5">
+              <label className="text-xs font-medium text-slate-400">API Key（仅在内存用于本次探测，不落盘）</label>
+              <div className="relative">
+                <input
+                  type={showKey ? 'text' : 'password'}
+                  value={props.apiKey}
+                  onChange={(e) => props.onApiKeyChange(e.target.value)}
+                  placeholder="sk-..."
+                  className="w-full h-9 pl-3 pr-9 rounded-lg mc-subtle text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowKey((s) => !s)}
+                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-200"
+                  title={showKey ? '隐藏密钥' : '显示密钥'}
+                >
+                  {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {props.discoverError && (
+            <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+              拉取模型列表失败：{props.discoverError}
+            </div>
+          )}
+
+          {/* Target Models */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-medium text-slate-400">
+                待测模型 {props.selectedModels.length > 0 ? `(已选 ${props.selectedModels.length} 个)` : '(留空则自动选择首个指纹库收录模型)'}
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={customModel}
+                  onChange={(e) => setCustomModel(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), addCustomModel())}
+                  placeholder="手动输入模型 ID 并回车..."
+                  className="h-7 px-2.5 rounded-md mc-subtle text-xs font-mono w-56 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                />
+                <button
+                  type="button"
+                  onClick={addCustomModel}
+                  className="h-7 px-2.5 rounded-md border border-slate-700 hover:bg-slate-800 text-xs cursor-pointer"
+                >
+                  添加
+                </button>
+              </div>
+            </div>
+
+            {props.selectedModels.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {props.selectedModels.map((id) => (
+                  <span
+                    key={id}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-500/15 border border-blue-500/35 text-blue-300 text-xs font-mono"
+                  >
+                    {id}
+                    <button
+                      type="button"
+                      onClick={() => toggleModel(id)}
+                      className="hover:text-white ml-0.5 cursor-pointer"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {props.discoveredModels.length > 0 && (
+              <div className="mc-subtle rounded-lg p-3 space-y-2">
+                <div className="flex items-center gap-2">
+                  <Search className="w-3.5 h-3.5 text-slate-400" />
+                  <input
+                    type="text"
+                    value={modelFilter}
+                    onChange={(e) => setModelFilter(e.target.value)}
+                    placeholder={`在已发现的 ${props.discoveredModels.length} 个模型中筛选...`}
+                    className="flex-1 bg-transparent text-xs focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => props.onSelectedModelsChange(props.discoveredModels.map((m) => m.id))}
+                    className="text-[11px] text-blue-400 hover:text-blue-300 cursor-pointer whitespace-nowrap"
+                  >
+                    全选 ({props.discoveredModels.length})
+                  </button>
+                  {props.selectedModels.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => props.onSelectedModelsChange([])}
+                      className="text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer whitespace-nowrap"
+                    >
+                      清空已选
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto pt-1">
+                  {filteredDiscovered.map((m) => {
+                    const active = props.selectedModels.includes(m.id);
+                    return (
+                      <button
+                        type="button"
+                        key={m.id}
+                        onClick={() => toggleModel(m.id)}
+                        title={m.expectedBankCategory ? `指纹库对应类: ${m.expectedBankCategory}` : '未收录于指纹库'}
+                        className={`px-2 py-1 rounded text-xs font-mono border transition cursor-pointer flex items-center gap-1.5 ${
+                          active
+                            ? 'bg-blue-600/25 border-blue-500 text-blue-200'
+                            : 'border-slate-700/80 hover:border-slate-600 text-slate-300'
+                        }`}
+                      >
+                        <span>{m.id}</span>
+                        {m.inFingerprintBank && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" title="指纹库已收录" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Preset & Action Row */}
+          <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-slate-800/70">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="inline-flex rounded-lg p-0.5 mc-subtle">
+                {(['quick', 'standard', 'deep'] as AuditPreset[]).map((p) => (
+                  <button
+                    type="button"
+                    key={p}
+                    onClick={() => applyPreset(p)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition cursor-pointer ${
+                      preset === p ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {p === 'quick' ? '快速冒烟' : p === 'standard' ? '标准体检 (推荐)' : '深度取证'}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((v) => !v)}
+                className="text-xs text-slate-400 hover:text-slate-200 flex items-center gap-1.5 px-2 py-1 rounded hover:bg-slate-800/60 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                高级模块与协议选项
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {props.running ? (
+                <button
+                  type="button"
+                  onClick={props.onCancelAudit}
+                  className="h-9 px-4 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  停止检测
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={!props.baseUrl.trim() || !props.apiKey.trim()}
+                  onClick={handleSubmit}
+                  className="h-9 px-5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 fill-current" />
+                  开始全面质量检测
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Advanced Module Options */}
+          {showAdvanced && (
+            <div className="mc-subtle rounded-lg p-4 grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div className="space-y-2">
+                <div className="font-semibold text-slate-300">检测模块</div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={modProtocol} onChange={(e) => setModProtocol(e.target.checked)} />
+                  多协议兼容性细节矩阵
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={modFingerprint} onChange={(e) => setModFingerprint(e.target.checked)} />
+                  数字行为指纹 (Dubias 84模型 + ModelTrace v6)
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={modTokenizer} onChange={(e) => setModTokenizer(e.target.checked)} />
+                  自适应贝叶斯分词器探针 (62 类)
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={modDegradation} onChange={(e) => setModDegradation(e.target.checked)} />
+                  防降智能力体检 (约束优化/状态机/长文/排错)
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={modPerformance} onChange={(e) => setModPerformance(e.target.checked)} />
+                  流式 TTFT / TPOT / TPS 基准测试
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={modStability} onChange={(e) => setModStability(e.target.checked)} />
+                  API 稳定性与并发压测 (SLA / 429 / 卡顿 / 切流)
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={modBoundary} onChange={(e) => setModBoundary(e.target.checked)} />
+                  极限边界与超长上下文防截断 (16k/48k/超时/Unicode)
+                </label>
+              </div>
+
+              <div className="space-y-2">
+                <div className="font-semibold text-slate-300">待探测协议面</div>
+                {ALL_SURFACES.map((s) => (
+                  <label key={s.id} className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={surfaces.includes(s.id)}
+                      onChange={() => toggleSurface(s.id)}
+                    />
+                    {s.label}
+                  </label>
+                ))}
+              </div>
+
+              <div className="space-y-2">
+                <div className="font-semibold text-slate-300">深度取证与采样参数</div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={includeForensics} onChange={(e) => setIncludeForensics(e.target.checked)} />
+                  Thinking 签名篡改 & 回放计量取证
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={includeCache} onChange={(e) => setIncludeCache(e.target.checked)} />
+                  Prompt Cache 前缀复用测试 (~2.4k tokens)
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={includeVision} onChange={(e) => setIncludeVision(e.target.checked)} />
+                  多模态 base64 PNG 视觉测试
+                </label>
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-slate-400">主探测协议:</span>
+                  <select
+                    value={preferredProtocol}
+                    onChange={(e) => setPreferredProtocol(e.target.value as 'auto' | ApiFormat)}
+                    className="mc-surface rounded px-2 py-1 text-xs font-mono"
+                  >
+                    <option value="auto">auto (自动优选)</option>
+                    <option value="anthropic">anthropic</option>
+                    <option value="openai">openai (chat)</option>
+                    <option value="responses">responses</option>
+                    <option value="gemini">gemini</option>
+                  </select>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">流式压测样本数:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={15}
+                    value={benchmarkSamples}
+                    onChange={(e) => setBenchmarkSamples(Math.max(1, Math.min(15, Number(e.target.value) || 3)))}
+                    className="mc-surface rounded px-2 py-1 text-xs font-mono w-16 text-right"
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">稳定性并发度 / 波次:</span>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      max={15}
+                      value={stabilityConcurrency}
+                      onChange={(e) => setStabilityConcurrency(Math.max(1, Math.min(15, Number(e.target.value) || 3)))}
+                      className="mc-surface rounded px-2 py-1 text-xs font-mono w-12 text-right"
+                      title="每波并发数"
+                    />
+                    <span className="text-slate-500">×</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      value={stabilityWaves}
+                      onChange={(e) => setStabilityWaves(Math.max(0, Math.min(10, Number(e.target.value) || 2)))}
+                      className="mc-surface rounded px-2 py-1 text-xs font-mono w-12 text-right"
+                      title="并发波次数"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

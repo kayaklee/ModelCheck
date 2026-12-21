@@ -1,0 +1,788 @@
+export type ProtocolSurface =
+  | 'auxiliary'
+  | 'openai_chat'
+  | 'openai_responses'
+  | 'anthropic_messages'
+  | 'gemini_native';
+
+export type ApiFormat = 'openai' | 'responses' | 'anthropic' | 'gemini';
+
+export type ProbeStatus =
+  | 'pass'
+  | 'fail'
+  | 'warn'
+  | 'unsupported'
+  | 'skipped'
+  | 'evidence_insufficient';
+
+export type AuthenticityVerdict =
+  | 'verified_authentic'
+  | 'likely_authentic'
+  | 'suspected_mismatch'
+  | 'likely_spoofed'
+  | 'uncertain'
+  | 'unregistered'
+  | 'not_run';
+
+export type AuditPreset = 'quick' | 'standard' | 'deep';
+
+export interface AuditConfig {
+  baseUrl: string;
+  apiKey: string;
+  /** Target model(s) to audit. If empty, auto-selects from discovered models (or fails if discovery returns none). */
+  models?: string[];
+  /** Explicit preferred protocol for fingerprinting/benchmark/intelligence; 'auto' detects best working protocol per model. */
+  preferredProtocol?: 'auto' | ApiFormat;
+  /** Optional reasoning effort to pass during fingerprinting/benchmark (e.g. 'low', 'medium', 'high'). */
+  reasoningEffort?: string;
+  /** Preset controls probe breadth and sample count. */
+  preset?: AuditPreset;
+  /** Fine-grained module toggles */
+  modules?: {
+    discovery?: boolean;
+    protocol?: boolean;
+    fingerprint?: boolean;
+    tokenizer?: boolean;
+    antiDegradation?: boolean;
+    performance?: boolean;
+    stability?: boolean;
+    boundary?: boolean;
+  };
+  /** Protocol surfaces to probe when protocol module is enabled. Defaults to all 5 surfaces. */
+  protocolSurfaces?: ProtocolSurface[];
+  /** Number of streaming latency samples per model for performance benchmark (default: 3 quick, 5 standard, 8 deep). */
+  benchmarkSamples?: number;
+  /** API stability & concurrency stress test options. */
+  stability?: {
+    /** Number of sequential baseline probes before burst waves. */
+    sequentialCount?: number;
+    /** Number of concurrent burst waves. */
+    burstWaves?: number;
+    /** Requests launched simultaneously per burst wave. */
+    concurrency?: number;
+    /** Delay between sequential probes / burst waves in ms. */
+    intervalMs?: number;
+  };
+  /** Boundary & extreme edge-case test options (stepped long-context truncation ladder, timeout abort recovery, etc.). */
+  boundary?: {
+    /** Context sizes in tokens to probe on the long-context needle ladder (e.g. [16000, 48000]). */
+    contextTiers?: number[];
+  };
+  /** Request timeout in ms (default 90000; long fingerprint/reasoning calls scale up). */
+  timeoutMs?: number;
+  /** Max concurrent requests against the same baseUrl (default 2 to avoid rate-limit distortion). */
+  concurrency?: number;
+  /** Include prompt cache seed+hit tests (uses ~2k input tokens per protocol). */
+  includeCacheProbes?: boolean;
+  /** Include vision base64 PNG probes. */
+  includeVisionProbes?: boolean;
+  /** Include thinking signature tamper & drop-thinking multi-turn forensic probes. */
+  includeForensicProbes?: boolean;
+  /** Optional custom headers to merge (e.g. X-Title). */
+  extraHeaders?: Record<string, string>;
+}
+
+export interface DiscoveredModel {
+  id: string;
+  displayName?: string;
+  ownedBy?: string;
+  created?: number;
+  type?: string;
+  family: string;
+  inferredProtocols: ApiFormat[];
+  supportedEfforts: string[];
+  effortSource: 'api' | 'fallback' | 'none';
+  inFingerprintBank: boolean;
+  expectedBankCategory?: string;
+  raw?: Record<string, unknown>;
+}
+
+export interface ModelDiscoveryResult {
+  status: ProbeStatus;
+  endpointUrl: string;
+  authModeUsed: 'bearer' | 'x-api-key' | 'x-goog-api-key';
+  httpStatus: number;
+  latencyMs: number;
+  models: DiscoveredModel[];
+  totalCount: number;
+  families: Record<string, number>;
+  paginationPages: number;
+  headers: Record<string, string>;
+  error?: string;
+  /** Additional discovery endpoints probed for completeness */
+  surfaceChecks: {
+    surface: string;
+    url: string;
+    httpStatus: number;
+    ok: boolean;
+    modelCount: number;
+    latencyMs: number;
+    detail?: string;
+  }[];
+}
+
+export interface NormalizedUsage {
+  inputTokens: number;
+  uncachedInputTokens: number;
+  outputTokens: number;
+  visibleOutputTokens: number;
+  reasoningTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  reportedUsagePresent: boolean;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  /** Ratio of reported input tokens to independent BPE-style local estimate (when input >= 20 tokens). */
+  inputTokenRatio?: number;
+  /** Ratio of reported output tokens to independent BPE-style local estimate (when output >= 10 tokens). */
+  outputTokenRatio?: number;
+  totalArithmeticMatches?: boolean;
+  rawUsage?: Record<string, unknown>;
+}
+
+export interface TimingMetrics {
+  startedAt: string;
+  totalMs: number;
+  ttfbMs: number;
+  /** Time to first visible text or tool delta (excludes reasoning and empty keep-alives). */
+  ttftMs?: number;
+  /** Time to first reasoning/thinking delta, if observed. */
+  firstReasoningMs?: number;
+  /** Time to first meaningful token (min of reasoning and visible text). */
+  firstAnyTokenMs?: number;
+  /** Duration from first visible text chunk to last visible text chunk. */
+  decodeWindowMs?: number;
+  /** Time Per Output Token (ms/token) during decode. */
+  tpotMs?: number;
+  /** Output tokens per second (visible decoding rate). */
+  tokensPerSecond?: number;
+  /** Overall tokens/sec including reasoning tokens over active generation window. */
+  totalTokensPerSecond?: number;
+  tpotBasis?: 'reported_usage' | 'reported_with_reasoning_split' | 'estimated_tokens' | 'buffered_unreliable' | 'non_stream';
+  chunkCount: number;
+  contentChunkCount: number;
+  itlDistribution?: DistributionStats;
+  /** Worst intra-stream pause (ms) between consecutive content chunks. */
+  maxChunkStallMs?: number;
+  proxyBufferingDetected: boolean;
+  proxyBufferingReason?: string;
+}
+
+export interface ProvenanceSignals {
+  reportedModel?: string;
+  responseId?: string;
+  upstreamRequestId?: string;
+  systemFingerprint?: string;
+  serverHeader?: string;
+  contentEncoding?: string;
+  rateLimitHeaders: Record<string, string>;
+  signalPaths: { path: string; type: string }[];
+}
+
+export interface CostEstimate {
+  currency: 'USD';
+  pricingMatchedModel?: string;
+  inputCostUsd: number;
+  outputCostUsd: number;
+  cacheReadCostUsd: number;
+  cacheWriteCostUsd: number;
+  totalCostUsd: number;
+  priced: boolean;
+}
+
+export interface AssertionResult {
+  name: string;
+  passed: boolean;
+  severity: 'assertion' | 'precondition' | 'observation';
+  expected?: string;
+  actual?: string;
+  message?: string;
+}
+
+export interface RequestEvidence {
+  method: string;
+  url: string;
+  headers: Record<string, string>;
+  bodyPreview?: string;
+  httpStatus: number;
+  responseHeaders: Record<string, string>;
+  responseBodyPreview?: string;
+  sseEventTypes?: string[];
+  finishReason?: string;
+  latencyMs: number;
+  ttftMs?: number;
+  usage?: NormalizedUsage;
+  provenance?: ProvenanceSignals;
+}
+
+export interface ProtocolProbeResult {
+  id: string;
+  name: string;
+  surface: ProtocolSurface;
+  category:
+    | 'discovery'
+    | 'auth'
+    | 'basic'
+    | 'streaming'
+    | 'parameters'
+    | 'multiturn'
+    | 'structured_output'
+    | 'tool_calling'
+    | 'reasoning'
+    | 'caching'
+    | 'vision'
+    | 'citations'
+    | 'forensics'
+    | 'boundary'
+    | 'auxiliary';
+  description: string;
+  status: ProbeStatus;
+  latencyMs: number;
+  ttftMs?: number;
+  tpotMs?: number;
+  usage?: NormalizedUsage;
+  cost?: CostEstimate;
+  assertions: AssertionResult[];
+  diagnostic?: string;
+  turns: RequestEvidence[];
+}
+
+export interface ProtocolSurfaceSummary {
+  surface: ProtocolSurface;
+  label: string;
+  supported: boolean;
+  passed: number;
+  failed: number;
+  warned: number;
+  unsupported: number;
+  skipped: number;
+  evidenceInsufficient: number;
+  total: number;
+  compatibilityScore: number | null;
+  probes: ProtocolProbeResult[];
+}
+
+export interface ProviderFingerprintCandidate {
+  id:
+    | 'anthropic_direct'
+    | 'openai_direct'
+    | 'gemini_direct'
+    | 'aws_bedrock'
+    | 'google_vertex'
+    | 'azure_openai'
+    | 'openrouter'
+    | 'custom_gateway_relay';
+  name: string;
+  category: 'first_party' | 'cloud_managed' | 'aggregator_relay';
+  score: number;
+  confidencePct: number;
+  matchedSignals: string[];
+  contradictingSignals: string[];
+}
+
+export interface ProviderFingerprintReport {
+  primaryMatch: {
+    id: ProviderFingerprintCandidate['id'];
+    name: string;
+    category: ProviderFingerprintCandidate['category'];
+    confidencePct: number;
+    summary: string;
+  };
+  upstreamBackendGuess: string;
+  keyEvidence: string[];
+  candidates: ProviderFingerprintCandidate[];
+}
+
+export type MultimodalCapabilityState = 'pass' | 'silent_drop' | 'fail' | 'unsupported' | 'skipped';
+
+export interface MultimodalSurfaceRow {
+  surface: ProtocolSurface;
+  supported: boolean;
+  singleImageOcr: MultimodalCapabilityState;
+  singleImageDetail?: string;
+  multiImage: MultimodalCapabilityState;
+  multiImageDetail?: string;
+  pdfDocument: MultimodalCapabilityState;
+  pdfDetail?: string;
+}
+
+export interface MultimodalMatrixSummary {
+  rows: MultimodalSurfaceRow[];
+  silentDropDetected: boolean;
+  crossProtocolInconsistency: boolean;
+  warnings: string[];
+}
+
+export interface LongContextTierResult {
+  targetTokens: number;
+  estimatedInputTokens: number;
+  reportedInputTokens?: number;
+  inputRatio?: number;
+  httpStatus: number;
+  ok: boolean;
+  latencyMs: number;
+  ttftMs?: number;
+  headNeedleFound: boolean;
+  middleNeedleFound: boolean;
+  tailNeedleFound: boolean;
+  recallCount: number;
+  silentTruncationSuspected: boolean;
+  error?: string;
+}
+
+export interface BoundaryProbeItem {
+  id: string;
+  name: string;
+  category: 'long_context' | 'timeout_recovery' | 'output_truncation' | 'unicode_escaping';
+  status: ProbeStatus;
+  latencyMs: number;
+  diagnostic: string;
+  assertions: AssertionResult[];
+}
+
+export interface BoundaryReport {
+  status: ProbeStatus;
+  protocolUsed: ApiFormat;
+  score: number;
+  maxVerifiedContextTokens: number | null;
+  silentContextTruncationDetected: boolean;
+  timeoutRecoveryOk: boolean;
+  outputTruncationSignalOk: boolean;
+  unicodeIntegrityOk: boolean;
+  contextTiers: LongContextTierResult[];
+  probes: BoundaryProbeItem[];
+  warnings: string[];
+}
+
+export interface TokenReconciliationSample {
+  label: string;
+  module: string;
+  pureText: boolean;
+  estimatedInputTokens: number;
+  reportedInputTokens: number;
+  inputRatio: number | null;
+  inputDiffPct: number | null;
+  estimatedOutputTokens: number;
+  reportedOutputTokens: number;
+  reportedReasoningTokens: number;
+  outputRatio: number | null;
+  outputDiffPct: number | null;
+  arithmeticMatches: boolean | null;
+}
+
+export interface BillingAuditSummary {
+  verdict: 'consistent' | 'suspected_inflation' | 'underreported_or_anomalous' | 'insufficient_data';
+  pureTextSampleCount: number;
+  pureTextInputRatio: number | null;
+  pureTextOutputRatio: number | null;
+  pureTextInputDiffPct: number | null;
+  pureTextOutputDiffPct: number | null;
+  overallInputRatio: number | null;
+  overallOutputRatio: number | null;
+  arithmeticMismatchCount: number;
+  warnings: string[];
+  samples: TokenReconciliationSample[];
+}
+
+export interface DistributionStats {
+  count: number;
+  mean: number | null;
+  min: number | null;
+  max: number | null;
+  p50: number | null;
+  p90: number | null;
+  p95: number | null;
+  p99: number | null;
+  stddev: number | null;
+  values: number[];
+}
+
+export interface FingerprintSampleRecord {
+  index: number;
+  challengeId: string;
+  expectedCount: number;
+  parsedCount: number;
+  minimumRequired: number;
+  accepted: boolean;
+  state: 'complete' | 'truncated' | 'failed';
+  latencyMs: number;
+  ttftMs?: number;
+  tpotMs?: number;
+  tokensPerSecond?: number;
+  responseModel?: string;
+  responseId?: string;
+  usage?: NormalizedUsage;
+  error?: string;
+  rawExcerpt?: string;
+}
+
+export interface DubiasCandidateScore {
+  model: string;
+  displayName: string;
+  family: string;
+  familyName: string;
+  score: number;
+  probability: number | null;
+}
+
+export interface DubiasAnalysisSummary {
+  bankBuiltAt: string;
+  bankModelCount: number;
+  usedOutputs: number;
+  decision: string;
+  prediction: string;
+  predictionName: string;
+  familyPrediction: string;
+  familyPredictionName: string;
+  probability: number | null;
+  probabilityStatus: string;
+  rankingScore?: number;
+  sequenceShape?: {
+    autocorrelation: number;
+    smallStepShare: number;
+    modelLike: boolean;
+  } | null;
+  expectedCategory?: string;
+  expectedMatch: 'match' | 'mismatch' | 'uncertain' | 'unregistered';
+  topCandidates: DubiasCandidateScore[];
+  evidenceLabel: string;
+  evidenceReason: string;
+}
+
+export interface ModelTraceOpenSetSummary {
+  bankModelCount: number;
+  applicable: boolean;
+  expectedCategory?: string;
+  decision: string;
+  prediction: string;
+  predictionName: string;
+  acceptedModel: string | null;
+  probability: number;
+  inLibraryProbability: number;
+  unknownProbability: number;
+  rejectReason: string | null;
+  rejectReasonZh: string | null;
+  rivalDominanceRatio: number | null;
+  unknownDominanceRatio: number | null;
+  topCandidates: {
+    model: string;
+    displayName: string;
+    family: string;
+    probability: number;
+    inLibraryProbability: number;
+  }[];
+}
+
+export interface TokenizerProbeSummary {
+  status: ProbeStatus;
+  protocolUsed: ApiFormat;
+  probesSent: number;
+  baselineTokens: number[];
+  baselineDrift: boolean;
+  /** Estimated hidden input overhead (tokens on empty wrapper prompt beyond bare wrapper ~20 tokens). */
+  estimatedHiddenOverheadTokens?: number;
+  verdictKind?: 'exact' | 'related' | 'unknown';
+  topClassId?: string;
+  topClassSeries?: string;
+  topLab?: string;
+  confidence?: number;
+  unknownProbability?: number;
+  matchedProbes?: number;
+  comparedProbes?: number;
+  claimCheck?: {
+    expected: string[];
+    vendor: string;
+    firstParty: boolean;
+    probability: number;
+    status: 'consistent' | 'inconsistent' | 'uncertain';
+  } | null;
+  topClasses: {
+    id: string;
+    lab: string;
+    series: string;
+    exact: number;
+    related: number;
+    matched: number;
+    compared: number;
+  }[];
+  usage: NormalizedUsage;
+  error?: string;
+}
+
+export interface AntiDegradationTaskResult {
+  id: string;
+  name: string;
+  category:
+    | 'constraint_optimization'
+    | 'algorithmic_reasoning'
+    | 'strict_instruction'
+    | 'long_context_ledger'
+    | 'code_bug_diagnosis';
+  passed: boolean;
+  score: number; // 0..100
+  latencyMs: number;
+  ttftMs?: number;
+  reasoningObserved: boolean;
+  usage?: NormalizedUsage;
+  assertions: AssertionResult[];
+  diagnostic?: string;
+  responseExcerpt?: string;
+  error?: string;
+}
+
+export interface AntiDegradationSummary {
+  status: ProbeStatus;
+  protocolUsed: ApiFormat;
+  overallScore: number;
+  passedCount: number;
+  totalCount: number;
+  degradationFlags: string[];
+  tasks: AntiDegradationTaskResult[];
+}
+
+export interface ForensicsSignalSummary {
+  reportedModelsObserved: string[];
+  modelEchoMatchesRequested: boolean;
+  signatureIntegrityStatus?: ProbeStatus;
+  signatureIntegrityDetail?: string;
+  thinkingDropStatus?: ProbeStatus;
+  thinkingDropDetail?: string;
+  provenanceFieldsFound: string[];
+  proxyBufferingIncidents: number;
+}
+
+export interface AuthenticityReport {
+  overallVerdict: AuthenticityVerdict;
+  confidenceScore: number; // 0..100 composite trustworthiness index
+  summary: string;
+  reasons: string[];
+  warnings: string[];
+  protocolUsed?: ApiFormat;
+  fingerprintSamples: FingerprintSampleRecord[];
+  dubias?: DubiasAnalysisSummary;
+  modelTraceOpenSet?: ModelTraceOpenSetSummary;
+  tokenizer?: TokenizerProbeSummary;
+  antiDegradation?: AntiDegradationSummary;
+  forensics: ForensicsSignalSummary;
+}
+
+export interface BenchmarkSampleRecord {
+  index: number;
+  promptProfile: 'short' | 'medium_generation' | 'code_generation';
+  protocol: ApiFormat;
+  success: boolean;
+  httpStatus: number;
+  totalMs: number;
+  ttfbMs: number;
+  ttftMs?: number;
+  firstReasoningMs?: number;
+  decodeWindowMs?: number;
+  tpotMs?: number;
+  tokensPerSecond?: number;
+  totalTokensPerSecond?: number;
+  tpotBasis?: TimingMetrics['tpotBasis'];
+  itlP50Ms?: number;
+  itlP95Ms?: number;
+  itlMaxMs?: number;
+  chunkCount: number;
+  contentChunkCount: number;
+  proxyBufferingDetected: boolean;
+  usage?: NormalizedUsage;
+  error?: string;
+}
+
+export interface PerformanceReport {
+  status: ProbeStatus;
+  protocolUsed: ApiFormat;
+  sampleCount: number;
+  successCount: number;
+  failureCount: number;
+  successRatePct: number;
+  ttfbMs: DistributionStats;
+  ttftMs: DistributionStats;
+  firstReasoningMs: DistributionStats;
+  tpotMs: DistributionStats;
+  tokensPerSecond: DistributionStats;
+  totalLatencyMs: DistributionStats;
+  itlP95Ms: DistributionStats;
+  bufferedStreamCount: number;
+  samples: BenchmarkSampleRecord[];
+}
+
+export type StabilityVerdict = 'rock_solid' | 'stable' | 'degraded' | 'unstable';
+
+export interface StabilityProbeRecord {
+  index: number;
+  phase: 'sequential' | 'burst';
+  wave: number;
+  slot: number;
+  startedAt: string;
+  protocol: ApiFormat;
+  ok: boolean;
+  httpStatus: number;
+  errorCategory?: string;
+  totalMs: number;
+  ttfbMs: number;
+  ttftMs?: number;
+  tpotMs?: number;
+  tokensPerSecond?: number;
+  maxChunkStallMs?: number;
+  streamCompleted: boolean;
+  emptyResponse: boolean;
+  proxyBufferingDetected: boolean;
+  reportedModel?: string;
+  requestId?: string;
+  outputChars: number;
+  usage?: NormalizedUsage;
+  error?: string;
+}
+
+export interface StabilityReport {
+  status: ProbeStatus;
+  verdict: StabilityVerdict;
+  stabilityScore: number; // 0..100
+  protocolUsed: ApiFormat;
+  totalRequests: number;
+  successCount: number;
+  failureCount: number;
+  availabilityPct: number;
+  sequentialCount: number;
+  burstWaveCount: number;
+  concurrency: number;
+  rateLimitCount: number;
+  serverErrorCount: number;
+  clientErrorCount: number;
+  timeoutCount: number;
+  networkErrorCount: number;
+  incompleteStreamCount: number;
+  emptyResponseCount: number;
+  bufferedStreamCount: number;
+  maxConsecutiveFailures: number;
+  httpStatusCounts: Record<string, number>;
+  errorCategoryCounts: Record<string, number>;
+  baselineTtftMs: DistributionStats;
+  burstTtftMs: DistributionStats;
+  ttftDegradationRatio: number | null;
+  baselineTpotMs: DistributionStats;
+  burstTpotMs: DistributionStats;
+  tpotDegradationRatio: number | null;
+  overallTtftMs: DistributionStats;
+  overallTpotMs: DistributionStats;
+  overallTotalMs: DistributionStats;
+  ttftJitterCvPct: number | null;
+  totalLatencyJitterCvPct: number | null;
+  maxChunkStallMs: number | null;
+  aggregateBurstTps: number | null;
+  observedModels: string[];
+  routingDriftDetected: boolean;
+  warnings: string[];
+  probes: StabilityProbeRecord[];
+}
+
+export interface UsageAccountingSummary {
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  requestsWithUsage: number;
+  usageReportingCoveragePct: number;
+  inputTokens: number;
+  uncachedInputTokens: number;
+  outputTokens: number;
+  visibleOutputTokens: number;
+  reasoningTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  estimatedInputTokens: number;
+  estimatedOutputTokens: number;
+  avgInputTokenRatio: number | null;
+  avgOutputTokenRatio: number | null;
+  cacheHitRatioPct: number | null;
+  estimatedCost: CostEstimate;
+  billingAudit?: BillingAuditSummary;
+  byModule: Record<
+    string,
+    {
+      requests: number;
+      inputTokens: number;
+      outputTokens: number;
+      reasoningTokens: number;
+      cacheReadTokens: number;
+      cacheWriteTokens: number;
+      totalTokens: number;
+      costUsd: number;
+    }
+  >;
+}
+
+export interface ModelAuditReport {
+  model: string;
+  displayName?: string;
+  family: string;
+  primaryProtocol?: ApiFormat;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  overallScore: number; // 0..100 weighted composite score
+  overallGrade: 'A+' | 'A' | 'B' | 'C' | 'D' | 'F';
+  protocolSummary: {
+    supportedSurfaces: ProtocolSurface[];
+    totalProbes: number;
+    passed: number;
+    failed: number;
+    warned: number;
+    unsupported: number;
+    skipped: number;
+    overallCompatibilityScore: number | null;
+    surfaces: ProtocolSurfaceSummary[];
+    providerFingerprint?: ProviderFingerprintReport;
+    multimodalMatrix?: MultimodalMatrixSummary;
+  };
+  authenticity?: AuthenticityReport;
+  performance?: PerformanceReport;
+  stability?: StabilityReport;
+  boundary?: BoundaryReport;
+  usage: UsageAccountingSummary;
+}
+
+export interface AuditReport {
+  id: string;
+  schemaVersion: 'model-check.report.v1';
+  createdAt: string;
+  finishedAt: string;
+  durationMs: number;
+  baseUrl: string;
+  preset: AuditPreset;
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  error?: string;
+  discovery?: ModelDiscoveryResult;
+  auxiliaryProbes: ProtocolProbeResult[];
+  models: ModelAuditReport[];
+  totalUsage: UsageAccountingSummary;
+}
+
+export interface AuditProgressEvent {
+  runId: string;
+  timestamp: string;
+  phase:
+    | 'init'
+    | 'discovery'
+    | 'auxiliary'
+    | 'protocol'
+    | 'fingerprint'
+    | 'tokenizer'
+    | 'anti_degradation'
+    | 'performance'
+    | 'stability'
+    | 'boundary'
+    | 'complete'
+    | 'error';
+  model?: string;
+  probeId?: string;
+  message: string;
+  completedSteps: number;
+  totalSteps: number;
+  percent: number;
+  detail?: Record<string, unknown>;
+}

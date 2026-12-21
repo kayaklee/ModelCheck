@@ -1,0 +1,212 @@
+import type {
+  AssertionResult,
+  AuditPreset,
+  NormalizedUsage,
+  ProtocolProbeResult,
+  ProtocolSurface,
+  ProbeStatus,
+} from '../types.js';
+import type { InstrumentedResponse } from '../http-client.js';
+import { addUsage, emptyUsage } from '../stats.js';
+import { estimateCost } from '../pricing.js';
+import type { ResolvedEndpoints } from '../url-resolver.js';
+
+export interface ProtocolRunContext {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  endpoints: ResolvedEndpoints;
+  preset: AuditPreset;
+  timeoutMs: number;
+  includeCacheProbes: boolean;
+  includeVisionProbes: boolean;
+  includeForensicProbes: boolean;
+  extraHeaders?: Record<string, string>;
+  signal?: AbortSignal;
+}
+
+export function isUnsupportedHttp(res: InstrumentedResponse): boolean {
+  if (res.httpStatus === 404 || res.httpStatus === 405 || res.httpStatus === 501) return true;
+  const msg = (res.error ?? '').toLowerCase();
+  return (
+    msg.includes('not implemented') ||
+    msg.includes('endpoint not found') ||
+    msg.includes('protocol is not supported') ||
+    msg.includes('capability_not_supported') ||
+    msg.includes('codex_chat_not_supported') ||
+    msg.includes('unsupported endpoint') ||
+    msg.includes('route not found')
+  );
+}
+
+export function parseJsonSafe(text: string): Record<string, unknown> | null {
+  const cleaned = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+  } catch {
+    // scan first object
+  }
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      const parsed = JSON.parse(text.slice(start, end + 1));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Strict JSON parser for json_schema structured output probes:
+ * rejects markdown fences and surrounding commentary so gateways that silently drop json_schema are caught!
+ */
+export function parseStrictJsonOnly(text: string): Record<string, unknown> | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Corrupts a single non-padding byte in the middle of a base64 string while keeping valid base64 length & alphabet.
+ * Mirrors ohmyrouter's BenchmarkBase64Mutation for cryptographic thinking signature tamper testing.
+ */
+export function corruptBase64Signature(b64: string): string {
+  if (!b64 || b64.length < 8) return `${b64}XXXX`;
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const chars = b64.split('');
+  const mid = Math.max(2, Math.floor(chars.length / 2));
+  const orig = chars[mid];
+  const idx = alphabet.indexOf(orig);
+  chars[mid] = idx >= 0 ? alphabet[(idx + 7) % alphabet.length] : 'A';
+  if (mid + 1 < chars.length - 2) {
+    const idx2 = alphabet.indexOf(chars[mid + 1]);
+    chars[mid + 1] = idx2 >= 0 ? alphabet[(idx2 + 13) % alphabet.length] : 'B';
+  }
+  return chars.join('');
+}
+
+let cachedLongDocument: string | undefined;
+/**
+ * Deterministic ~2,400-token fictional fulfillment handbook + 80 order table for prompt-cache probes.
+ * Exceeds both OpenAI (1024 tokens) and Anthropic (1024/2048 tokens) prompt-caching minimum prefix thresholds.
+ */
+export function getLongCacheDocument(): string {
+  if (cachedLongDocument) return cachedLongDocument;
+  const sections: string[] = [
+    '# Fictional Meridian Logistics Fulfillment Reference Manual (v4.2)',
+    'All records below are synthetic test fixtures used solely for protocol verification.',
+    'Policy Section 1: Standard parcels depart within one business day of packing completion. Express air parcels depart on the same business day if sealed before 16:00 local hub time. Hazardous battery parcels require UN3481 labels and ground-only transit.',
+    'Policy Section 2: Delivery estimates are non-binding unless marked Priority-Guaranteed. Weather holds at coastal hubs extend estimates by 24 hours automatically without requiring manual ticket escalation.',
+    'Policy Section 3: Lost parcel investigations open 72 hours after the last carrier telemetry scan. Claims exceeding 500 USD require secondary supervisor verification and photo proof of outer carton integrity.',
+    '',
+    '## Synthetic Order Dispatch Table',
+  ];
+  const statuses = ['queued', 'packing', 'shipped', 'delivered'];
+  const hubs = ['Singapore-Hub', 'Frankfurt-Hub', 'Tokyo-Hub', 'Chicago-Hub', 'Rotterdam-Hub'];
+  const carriers = ['MeridianAir', 'NorthStarFreight', 'PacificParcel', 'AlpineExpress'];
+  for (let i = 1; i <= 95; i += 1) {
+    const id = `TR-${2000 + i}`;
+    const status = id === 'TR-2048' ? 'shipped' : statuses[(i * 7 + 3) % statuses.length];
+    const eta = id === 'TR-2048' ? 'Friday' : ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'][(i * 3) % 5];
+    const hub = hubs[i % hubs.length];
+    const carrier = carriers[(i * 5) % carriers.length];
+    sections.push(
+      `Order ${id} | Status: ${status} | Hub: ${hub} | Carrier: ${carrier} | ETA: ${eta} | Weight: ${((i * 11) % 30) + 1}kg | Batch: B-${100 + (i % 15)} | AuditNote: Automated warehouse telemetry confirmed barcode integrity and pallet manifest reconciliation at gate ${(i % 9) + 1}.`,
+    );
+  }
+  cachedLongDocument = sections.join('\n');
+  return cachedLongDocument;
+}
+
+export function buildProbeResult(input: {
+  id: string;
+  name: string;
+  surface: ProtocolSurface;
+  category: ProtocolProbeResult['category'];
+  description: string;
+  model: string;
+  responses: InstrumentedResponse[];
+  assertions: AssertionResult[];
+  statusOverride?: ProbeStatus;
+  diagnostic?: string;
+}): ProtocolProbeResult {
+  const totalUsage: NormalizedUsage = emptyUsage();
+  let totalLatency = 0;
+  let ttftMs: number | undefined;
+  let tpotMs: number | undefined;
+
+  for (const r of input.responses) {
+    addUsage(totalUsage, r.usage);
+    totalLatency += r.timing.totalMs;
+    if (ttftMs === undefined && r.timing.ttftMs !== undefined) ttftMs = r.timing.ttftMs;
+    if (tpotMs === undefined && r.timing.tpotMs !== undefined) tpotMs = r.timing.tpotMs;
+  }
+
+  let status: ProbeStatus;
+  if (input.statusOverride) {
+    status = input.statusOverride;
+  } else {
+    const hardAssertions = input.assertions.filter((a) => a.severity === 'assertion');
+    const preconditions = input.assertions.filter((a) => a.severity === 'precondition');
+    const observations = input.assertions.filter((a) => a.severity === 'observation');
+
+    if (preconditions.some((p) => !p.passed)) {
+      status = 'evidence_insufficient';
+    } else if (hardAssertions.length > 0 && hardAssertions.every((a) => a.passed)) {
+      status = observations.some((o) => !o.passed) ? 'warn' : 'pass';
+    } else if (input.responses.length > 0 && input.responses.every((r) => isUnsupportedHttp(r))) {
+      status = 'unsupported';
+    } else {
+      status = 'fail';
+    }
+  }
+
+  return {
+    id: input.id,
+    name: input.name,
+    surface: input.surface,
+    category: input.category,
+    description: input.description,
+    status,
+    latencyMs: Math.round(totalLatency),
+    ttftMs,
+    tpotMs,
+    usage: totalUsage.reportedUsagePresent || totalUsage.estimatedInputTokens > 0 ? totalUsage : undefined,
+    cost: totalUsage.reportedUsagePresent ? estimateCost(input.model, totalUsage) : undefined,
+    assertions: input.assertions,
+    diagnostic: input.diagnostic,
+    turns: input.responses.map((r) => r.evidence),
+  };
+}
+
+export function skipProbe(
+  id: string,
+  name: string,
+  surface: ProtocolSurface,
+  category: ProtocolProbeResult['category'],
+  description: string,
+  reason: string,
+): ProtocolProbeResult {
+  return {
+    id,
+    name,
+    surface,
+    category,
+    description,
+    status: 'skipped',
+    latencyMs: 0,
+    assertions: [],
+    diagnostic: reason,
+    turns: [],
+  };
+}
