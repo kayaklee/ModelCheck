@@ -443,6 +443,100 @@ export function App() {
               </div>
             </div>
 
+            {/* AI Diagnostic Summary Card */}
+            {report.diagnosis && (
+              <section className="mc-surface rounded-xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold">🩺 AI 问题诊断概要与根因分析</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                        report.diagnosis.overallRisk === 'critical' || report.diagnosis.overallRisk === 'high'
+                          ? 'bg-rose-500/15 text-rose-300'
+                          : report.diagnosis.overallRisk === 'medium'
+                            ? 'bg-amber-500/15 text-amber-300'
+                            : 'bg-emerald-500/15 text-emerald-300'
+                      }`}
+                    >
+                      RISK: {report.diagnosis.overallRisk.toUpperCase()}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-blue-500/15 text-blue-300">
+                      {report.diagnosis.source === 'agent'
+                        ? `Agent (${report.diagnosis.analyzerModel})`
+                        : report.diagnosis.source === 'audited_model'
+                          ? `被测模型自分析 (${report.diagnosis.analyzerModel})`
+                          : '规则聚类兜底'}
+                    </span>
+                  </div>
+                  <span className="text-xs font-mono text-slate-400">
+                    {report.diagnosis.issues.length} 项分析条目
+                  </span>
+                </div>
+
+                <p className="text-xs text-slate-200 leading-relaxed">{report.diagnosis.executiveSummary}</p>
+                {report.diagnosis.fallbackReason && (
+                  <div className="text-[11px] text-slate-400">ℹ️ {report.diagnosis.fallbackReason}</div>
+                )}
+
+                {report.diagnosis.issues.length > 0 ? (
+                  <div className="space-y-2.5">
+                    {report.diagnosis.issues.map((iss) => (
+                      <div
+                        key={iss.id}
+                        className={`mc-subtle rounded-lg p-3.5 border-l-4 space-y-2 ${
+                          iss.severity === 'critical'
+                            ? 'border-l-rose-500'
+                            : iss.severity === 'high'
+                              ? 'border-l-orange-500'
+                              : iss.severity === 'medium'
+                                ? 'border-l-amber-500'
+                                : 'border-l-blue-500'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold bg-slate-800 text-slate-200">
+                            {iss.severity.toUpperCase()}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded font-mono text-[10px] bg-slate-800/80 text-slate-400">
+                            {iss.category}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded font-mono text-[10px] bg-blue-500/15 text-blue-300">
+                            {iss.model}
+                          </span>
+                          <span className="font-semibold text-slate-100">{iss.title}</span>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px]">
+                          <div className="rounded bg-slate-900/50 p-2">
+                            <div className="text-slate-400 font-semibold mb-0.5">根因分析</div>
+                            <div className="text-slate-200">{iss.rootCause}</div>
+                          </div>
+                          <div className="rounded bg-slate-900/50 p-2">
+                            <div className="text-slate-400 font-semibold mb-0.5">业务影响</div>
+                            <div className="text-slate-200">{iss.impact}</div>
+                          </div>
+                          <div className="rounded bg-slate-900/50 p-2">
+                            <div className="text-slate-400 font-semibold mb-0.5">改进建议</div>
+                            <div className="text-slate-200">{iss.recommendation}</div>
+                          </div>
+                        </div>
+                        {iss.affectedItems.length > 0 && (
+                          <div className="flex flex-wrap gap-1 pt-0.5">
+                            {iss.affectedItems.slice(0, 12).map((a) => (
+                              <span key={a} className="px-1.5 py-0.5 rounded bg-slate-800/90 font-mono text-[10px] text-slate-300">
+                                {a}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-xs text-emerald-400">✓ 未检出需处理的异常、失败或高风险告警。</div>
+                )}
+              </section>
+            )}
+
             {/* Drill-Down Navigation Tabs */}
             <div className="border-b border-slate-800 flex flex-wrap items-center gap-1">
               {(

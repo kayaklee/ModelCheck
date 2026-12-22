@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Command } from 'commander';
 import type {
@@ -7,11 +7,17 @@ import type {
   AuditConfig,
   AuditPreset,
   AuditReport,
+  DiagnosisMode,
   HarnessName,
   ProtocolSurface,
   ReportLocale,
 } from '../core/types.js';
 import { runFullAudit } from '../core/auditor.js';
+import {
+  extractReportIssueDigest,
+  normalizeDiagnosticAnalysis,
+  runAuditedModelDiagnosis,
+} from '../core/diagnosis.js';
 import { discoverModels } from '../core/model-discovery.js';
 import { loadDubiasBankMeta } from '../core/fingerprint/dubias-core.js';
 import { matchExpectedBankModel } from '../core/fingerprint/expected-model.js';
@@ -55,6 +61,13 @@ function resolveTargetTarget(opts: { baseUrl?: string; apiKey?: string; harness?
   return { baseUrl, apiKey };
 }
 
+function normalizeDiagnosisMode(raw?: string): DiagnosisMode {
+  const v = (raw ?? 'auto').trim().toLowerCase();
+  if (v === 'auto' || v === 'self' || v === 'defer' || v === 'none') return v;
+  console.error(`Error: Invalid --diagnosis mode "${raw}". Use auto | self | defer | none.`);
+  process.exit(2);
+}
+
 function writeFileEnsuringDir(filePath: string, content: string): void {
   mkdirSync(path.dirname(filePath), { recursive: true });
   writeFileSync(filePath, content, 'utf8');
@@ -66,6 +79,7 @@ async function persistAndExportReport(
     save?: boolean;
     outDir?: string;
     outJson?: string | boolean;
+    outDigest?: string | boolean;
     outMd?: string | boolean;
     outHtml?: string | boolean;
     outPdf?: string | boolean;
@@ -92,6 +106,16 @@ async function persistAndExportReport(
     const outPath = resolveReportOutputPath(opts.outJson, 'json', { prefix, outDir: opts.outDir, now });
     writeFileEnsuringDir(outPath, JSON.stringify(report, null, 2));
     console.error(`Saved JSON report -> ${outPath}`);
+  }
+  if (opts.outDigest) {
+    const outPath = resolveReportOutputPath(opts.outDigest, 'json', {
+      prefix: `${prefix}-digest`,
+      outDir: opts.outDir,
+      now,
+    });
+    const digest = extractReportIssueDigest(report);
+    writeFileEnsuringDir(outPath, JSON.stringify(digest, null, 2));
+    console.error(`Saved issue digest -> ${outPath}`);
   }
   if (opts.outMd) {
     const outPath = resolveReportOutputPath(opts.outMd, 'md', { prefix, outDir: opts.outDir, now });
@@ -236,6 +260,7 @@ program
   .option('--no-protocol', 'Skip protocol / harness capability suite')
   .option('--no-fingerprint', 'Skip number-fingerprint authenticity check')
   .option('--no-tokenizer', 'Skip adaptive Bayesian tokenizer probe')
+  .option('--no-prompt-injection', 'Skip remote extra prompt injection detection')
   .option('--no-degradation', 'Skip anti-degradation intelligence sanity tasks')
   .option('--no-performance', 'Skip streaming TTFT/TPOT benchmark')
   .option('--no-stability', 'Skip API stability & concurrency stress test')
@@ -243,8 +268,11 @@ program
   .option('--no-cache', 'Skip prompt cache seed+hit probes')
   .option('--no-vision', 'Skip base64 PNG vision probes')
   .option('--no-forensics', 'Skip thinking signature tamper & drop-thinking probes')
+  .option('--diagnosis <mode>', 'AI diagnostic analysis mode: auto | self | defer | none (default: auto uses audited model)', 'auto')
+  .option('--diagnosis-model <model>', 'Optional explicit model ID for self-diagnosis')
   .option('--out-dir <dir>', 'Base directory for exported reports (default: ./output/reports)')
   .option('--out-json [path]', 'Write full JSON report to file (bare filenames go under output/reports)')
+  .option('--out-digest [path]', 'Write compact issue digest JSON for Agent-side diagnosis')
   .option('--out-md [path]', 'Write Markdown report to file (bare filenames go under output/reports)')
   .option('--out-html [path]', 'Write standalone interactive HTML report (also generates matching A4 PDF unless --no-pdf)')
   .option('--out-pdf [path]', 'Write standalone A4 PDF report to file (bare filenames go under output/reports)')
@@ -302,11 +330,14 @@ program
       includeCacheProbes: opts.cache,
       includeVisionProbes: opts.vision,
       includeForensicProbes: opts.forensics,
+      diagnosisMode: normalizeDiagnosisMode(opts.diagnosis),
+      diagnosisModel: opts.diagnosisModel,
       modules: {
         discovery: opts.discovery,
         protocol: opts.protocol,
         fingerprint: opts.fingerprint,
         tokenizer: opts.tokenizer,
+        promptInjection: opts.promptInjection,
         antiDegradation: opts.degradation,
         performance: opts.performance,
         stability: opts.stability,
@@ -341,8 +372,10 @@ program
   .option('-c, --concurrency <n>', 'Simultaneous requests per burst wave', (v) => Number.parseInt(v, 10), 4)
   .option('--interval <ms>', 'Delay between sequential probes/waves in ms', (v) => Number.parseInt(v, 10), 250)
   .option('--timeout <ms>', 'Per-request timeout in ms', (v) => Number.parseInt(v, 10), 60000)
+  .option('--diagnosis <mode>', 'AI diagnostic analysis mode: auto | self | defer | none (default: auto)', 'auto')
   .option('--out-dir <dir>', 'Base directory for exported reports (default: ./output/reports)')
   .option('--out-json [path]', 'Write full JSON report to file (bare filenames go under output/reports)')
+  .option('--out-digest [path]', 'Write compact issue digest JSON for Agent-side diagnosis')
   .option('--out-md [path]', 'Write Markdown report to file (bare filenames go under output/reports)')
   .option('--out-html [path]', 'Write standalone interactive HTML report (also generates matching A4 PDF unless --no-pdf)')
   .option('--out-pdf [path]', 'Write standalone A4 PDF report to file (bare filenames go under output/reports)')
@@ -368,6 +401,7 @@ program
         preset: 'standard',
         preferredProtocol: opts.apiFormat as 'auto' | ApiFormat,
         timeoutMs: opts.timeout,
+        diagnosisMode: normalizeDiagnosisMode(opts.diagnosis),
         stability: {
           sequentialCount: opts.seq,
           burstWaves: opts.waves,
@@ -379,6 +413,7 @@ program
           protocol: false,
           fingerprint: false,
           tokenizer: false,
+          promptInjection: false,
           antiDegradation: false,
           performance: false,
           stability: true,
@@ -396,6 +431,113 @@ program
     );
 
     await persistAndExportReport(report, opts, 'model-check-stability');
+    console.log(formatTerminalReport(report));
+  });
+
+program
+  .command('render')
+  .description('Inject an Agent-produced diagnosis JSON (optional) and render HTML / A4 PDF / Markdown / JSON reports from a saved AuditReport JSON')
+  .argument('<inputJson>', 'Path to saved AuditReport JSON file')
+  .option('--diagnosis-file <path>', 'Path to JSON file containing Agent-authored DiagnosticAnalysis')
+  .option('--diagnosis-json <json>', 'Inline JSON string containing DiagnosticAnalysis')
+  .option('--analyzer <name>', 'Label of the analyzing agent/model (default: "Agent (Skill)")', 'Agent (Skill)')
+  .option('--lang <lang>', 'Report language override: auto | zh | en', 'auto')
+  .option('--out-dir <dir>', 'Base directory for exported reports (default: ./output/reports)')
+  .option('--out-json [path]', 'Write updated JSON report to file')
+  .option('--out-digest [path]', 'Write compact issue digest JSON to file')
+  .option('--out-md [path]', 'Write Markdown report to file')
+  .option('--out-html [path]', 'Write standalone interactive HTML report (also generates matching A4 PDF unless --no-pdf)')
+  .option('--out-pdf [path]', 'Write standalone A4 PDF report to file')
+  .option('--no-pdf', 'Skip automatic A4 PDF generation alongside --out-html')
+  .option('--no-save', 'Do not update local SQLite history')
+  .action(async (inputJson, opts) => {
+    const rawReport = readFileSync(path.resolve(inputJson), 'utf8');
+    const report = JSON.parse(rawReport) as AuditReport;
+    const locale: ReportLocale =
+      opts.lang && opts.lang !== 'auto' ? detectSystemLocale(opts.lang) : report.locale ?? detectSystemLocale();
+    report.locale = locale;
+
+    if (opts.diagnosisFile || opts.diagnosisJson) {
+      const rawDiag = opts.diagnosisFile
+        ? readFileSync(path.resolve(opts.diagnosisFile), 'utf8')
+        : String(opts.diagnosisJson);
+      const normalized = normalizeDiagnosticAnalysis(rawDiag, {
+        source: 'agent',
+        analyzerModel: String(opts.analyzer || 'Agent (Skill)'),
+        locale,
+      });
+      if (!normalized) {
+        console.error('Error: Provided diagnosis JSON is invalid or missing required "executiveSummary" field.');
+        process.exit(2);
+      }
+      report.diagnosis = normalized;
+    }
+
+    await persistAndExportReport(report, { ...opts, lang: locale }, 'model-check-report');
+    if (!opts.outHtml && !opts.outPdf && !opts.outMd && !opts.outJson && !opts.outDigest) {
+      console.log(formatTerminalReport(report));
+    }
+  });
+
+program
+  .command('diagnose')
+  .description('Extract compact issue digest (--dump-digest) or run LLM self-diagnosis on an existing saved AuditReport JSON')
+  .argument('<inputJson>', 'Path to saved AuditReport JSON file')
+  .option('--dump-digest', 'Print compact issue digest JSON to stdout without calling any remote model')
+  .option('-b, --base-url <url>', 'Target API Base URL (defaults to report.baseUrl)')
+  .option('-k, --api-key <key>', 'API Key')
+  .option('--harness <name>', 'Use local CLI harness: claude | agy | codex')
+  .option('-m, --model <model>', 'Model ID to perform diagnostic analysis')
+  .option('--lang <lang>', 'Language: auto | zh | en', 'auto')
+  .option('--timeout <ms>', 'Request timeout in ms', (v) => Number.parseInt(v, 10), 90000)
+  .option('--out-dir <dir>', 'Base directory for exported reports')
+  .option('--out-json [path]', 'Write updated JSON report to file')
+  .option('--out-digest [path]', 'Write compact issue digest JSON to file')
+  .option('--out-md [path]', 'Write Markdown report to file')
+  .option('--out-html [path]', 'Write HTML report (+ A4 PDF unless --no-pdf)')
+  .option('--out-pdf [path]', 'Write A4 PDF report')
+  .option('--no-pdf', 'Skip automatic A4 PDF alongside --out-html')
+  .option('--no-save', 'Do not update local SQLite history')
+  .action(async (inputJson, opts) => {
+    const report = JSON.parse(readFileSync(path.resolve(inputJson), 'utf8')) as AuditReport;
+    const locale: ReportLocale =
+      opts.lang && opts.lang !== 'auto' ? detectSystemLocale(opts.lang) : report.locale ?? detectSystemLocale();
+    report.locale = locale;
+
+    if (opts.dumpDigest) {
+      const digest = extractReportIssueDigest(report);
+      if (opts.outDigest) {
+        const outPath = resolveReportOutputPath(opts.outDigest, 'json', {
+          prefix: 'model-check-digest',
+          outDir: opts.outDir,
+        });
+        writeFileEnsuringDir(outPath, JSON.stringify(digest, null, 2));
+        console.error(`Saved issue digest -> ${outPath}`);
+      } else {
+        console.log(JSON.stringify(digest, null, 2));
+      }
+      return;
+    }
+
+    const harness = normalizeHarnessName(opts.harness || report.harness || process.env.MODEL_CHECK_HARNESS);
+    const baseUrl = opts.baseUrl || process.env.MODEL_CHECK_BASE_URL || (report.targetMode !== 'harness' ? report.baseUrl : undefined);
+    const apiKey = opts.apiKey || process.env.MODEL_CHECK_API_KEY;
+    if (!harness && (!baseUrl || !apiKey)) {
+      console.error('Error: Provide --api-key (with --base-url) or --harness, or pass --dump-digest for Agent analysis.');
+      process.exit(2);
+    }
+
+    report.diagnosis = await runAuditedModelDiagnosis(report, {
+      baseUrl,
+      apiKey,
+      harness,
+      diagnosisModel: opts.model,
+      locale,
+      timeoutMs: opts.timeout,
+      onProgress: (msg) => process.stderr.write(`${msg}\n`),
+    });
+
+    await persistAndExportReport(report, { ...opts, lang: locale }, 'model-check-report');
     console.log(formatTerminalReport(report));
   });
 

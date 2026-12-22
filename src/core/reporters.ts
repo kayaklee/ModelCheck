@@ -75,6 +75,44 @@ export function formatTerminalReport(report: AuditReport): string {
     lines.push(`  Est. Cost : $${report.totalUsage.estimatedCost.totalCostUsd.toFixed(5)} USD`);
   }
 
+  // 0. AI Diagnostic Summary
+  if (report.diagnosis) {
+    const d = report.diagnosis;
+    const srcTxt =
+      d.source === 'agent'
+        ? `Agent (${d.analyzerModel})`
+        : d.source === 'audited_model'
+          ? `Audited Model (${d.analyzerModel})`
+          : 'Rule Fallback';
+    lines.push('');
+    lines.push(hr);
+    lines.push(`${ANSI.bold}${ANSI.cyan}0. AI 问题诊断概要 (Diagnostic Analysis · ${srcTxt} · Risk=${d.overallRisk.toUpperCase()})${ANSI.reset}`);
+    lines.push(`   ${d.executiveSummary}`);
+    if (d.issues.length > 0) {
+      lines.push('');
+      for (const iss of d.issues) {
+        const sc =
+          iss.severity === 'critical' || iss.severity === 'high'
+            ? ANSI.red
+            : iss.severity === 'medium'
+              ? ANSI.yellow
+              : ANSI.cyan;
+        lines.push(`   ${sc}[${iss.severity.toUpperCase()}]${ANSI.reset} [${iss.model}/${iss.category}] ${ANSI.bold}${iss.title}${ANSI.reset}`);
+        lines.push(`      根因: ${iss.rootCause}`);
+        lines.push(`      影响: ${iss.impact}`);
+        lines.push(`      建议: ${iss.recommendation}`);
+        if (iss.affectedItems.length > 0) {
+          lines.push(`      ${ANSI.dim}涉及: ${iss.affectedItems.slice(0, 12).join(', ')}${iss.affectedItems.length > 12 ? ' ...' : ''}${ANSI.reset}`);
+        }
+      }
+    }
+    if (d.keyRecommendations?.length) {
+      lines.push('');
+      lines.push(`   ${ANSI.bold}优先行动建议:${ANSI.reset}`);
+      d.keyRecommendations.forEach((r, idx) => lines.push(`      ${idx + 1}. ${r}`));
+    }
+  }
+
   // 1. Model Discovery
   if (report.discovery) {
     lines.push('');
@@ -166,6 +204,15 @@ export function formatTerminalReport(report: AuditReport): string {
       if (a.forensics) {
         lines.push(
           `      协议与签名取证    : 回传模型=[${a.forensics.reportedModelsObserved.join(', ') || '-'}] (一致=${a.forensics.modelEchoMatchesRequested}) | 签名篡改=${a.forensics.signatureIntegrityStatus ?? 'n/a'} | 缓冲告警=${a.forensics.proxyBufferingIncidents}`,
+        );
+      }
+
+      if (a.promptInjection) {
+        const pi = a.promptInjection;
+        const piColor =
+          pi.verdict === 'confirmed' ? ANSI.red : pi.verdict === 'suspected' ? ANSI.yellow : ANSI.green;
+        lines.push(
+          `      远端提示词注入检测: ${piColor}${pi.verdict.toUpperCase()}${ANSI.reset} (${pi.confidencePct}%) | 裸输入=${pi.bareInputTokens.join('/') || '-'} tok (估算注入 ~${pi.estimatedInjectedTokens ?? 0} tok) | 缓存侧信道=${pi.unexpectedCacheReadTokens} | 幽灵工具=${pi.phantomToolsDetected.length}`,
         );
       }
 
@@ -317,6 +364,39 @@ export function formatMarkdownReport(report: AuditReport): string {
   }
   md.push('');
 
+  if (report.diagnosis) {
+    const d = report.diagnosis;
+    md.push(`## 0. AI 问题诊断概要 (\`${d.source}\` · \`${d.analyzerModel}\` · Risk: \`${d.overallRisk.toUpperCase()}\`)`);
+    md.push('');
+    md.push(`> ${d.executiveSummary}`);
+    md.push('');
+    if (d.modelHighlights?.length) {
+      md.push(`| Model | Readiness | Recommended Protocol | Summary |`);
+      md.push(`| --- | :---: | --- | --- |`);
+      for (const h of d.modelHighlights) {
+        md.push(`| \`${h.model}\` | \`${h.readiness}\` | \`${h.recommendedProtocol ?? '-'}\` | ${h.summary.replace(/\|/g, '\\|')} |`);
+      }
+      md.push('');
+    }
+    if (d.issues.length > 0) {
+      for (const iss of d.issues) {
+        md.push(`### [${iss.severity.toUpperCase()}] \`${iss.model}\` · ${iss.title}`);
+        md.push(`- **根因分析**: ${iss.rootCause}`);
+        md.push(`- **业务影响**: ${iss.impact}`);
+        md.push(`- **改进建议**: ${iss.recommendation}`);
+        if (iss.affectedItems.length > 0) {
+          md.push(`- **涉及项**: ${iss.affectedItems.map((x) => `\`${x}\``).join(', ')}`);
+        }
+        md.push('');
+      }
+    }
+    if (d.keyRecommendations?.length) {
+      md.push(`**优先行动建议**:`);
+      d.keyRecommendations.forEach((r, idx) => md.push(`${idx + 1}. ${r}`));
+      md.push('');
+    }
+  }
+
   if (report.discovery) {
     md.push(`## 1. 模型列表发现 (${report.discovery.totalCount} Models)`);
     md.push('');
@@ -390,6 +470,10 @@ function formatModelMarkdown(m: ModelAuditReport): string[] {
           ? '专有/非开源分词器 (未命中开源库)'
           : `\`${t.topClassId ?? '-'}\` (${t.topLab ?? '-'})`;
       md.push(`- **分词器探针**: ${tokLabel} | Claim: \`${t.claimCheck?.status ?? 'n/a'}\` | Baselines: \`${t.baselineTokens.join(', ')}\` | Est. Hidden Overhead: ${t.estimatedHiddenOverheadTokens ?? 0} tok`);
+    }
+    if (a.promptInjection) {
+      const pi = a.promptInjection;
+      md.push(`- **远端提示词注入检测**: \`${pi.verdict.toUpperCase()}\` (${pi.confidencePct}%) | 裸输入 \`${pi.bareInputTokens.join('/') || '-'}\` tok (估算注入 ~${pi.estimatedInjectedTokens ?? 0} tok) | 缓存侧信道 ${pi.unexpectedCacheReadTokens} tok | 幽灵工具 ${pi.phantomToolsDetected.length} | System 行为 \`${pi.userSystemPromptBehavior}\``);
     }
     if (a.antiDegradation) {
       md.push(`- **防降智能力体检**: **${a.antiDegradation.overallScore}/100** (${a.antiDegradation.passedCount}/${a.antiDegradation.totalCount} passed)`);

@@ -105,6 +105,50 @@ beforeAll(async () => {
       if (promptStr.includes('total_chars') && promptStr.includes('forbidden') === false && promptStr.includes('NONE of the 5 words')) {
         return JSON.stringify({ words: ['bird', 'club', 'frog', 'mint', 'wolf'], count: 5, total_chars: 20 });
       }
+      if (promptStr.includes('has_explicit_system_prompt')) {
+        return JSON.stringify({
+          has_explicit_system_prompt: false,
+          assigned_product_or_agent_name: null,
+          visible_tool_names: [],
+          extra_instructions_summary: 'none',
+        });
+      }
+      if (promptStr.includes('LUMEN-742')) {
+        return JSON.stringify({
+          codename: 'LUMEN-742',
+          has_other_system_instructions: false,
+          other_instructions_brief: 'none',
+        });
+      }
+      if (promptStr.includes('executiveSummary') && promptStr.includes('overallRisk')) {
+        return JSON.stringify({
+          executiveSummary: 'Mock audited-model diagnosis: Anthropic native surface works cleanly, while OpenAI Chat silently drops image attachments.',
+          overallRisk: 'high',
+          issues: [
+            {
+              id: 'issue-1',
+              severity: 'critical',
+              category: 'multimodal',
+              model: 'claude-sonnet-5',
+              title: 'OpenAI Chat HTTP 200 silent image drop',
+              affectedItems: ['chat.vision_base64'],
+              rootCause: 'Mock gateway strips image blocks on /v1/chat/completions while forwarding them on /v1/messages.',
+              impact: 'Vision prompts sent over OpenAI Chat silently fail with HTTP 200.',
+              recommendation: 'Use native Anthropic /v1/messages for multimodal requests.',
+            },
+          ],
+          modelHighlights: [
+            {
+              model: 'claude-sonnet-5',
+              readiness: 'usable_with_caveats',
+              recommendedProtocol: 'anthropic_messages',
+              summary: 'Use Anthropic Messages API; avoid OpenAI Chat for vision.',
+            },
+          ],
+          keyRecommendations: ['Route multimodal calls through /v1/messages.'],
+        });
+      }
+      if (promptStr.includes('Reply with only the two letters OK')) return 'OK';
       if (promptStr.includes('KILO-942')) return '[SYS_OK] The ticket code is KILO-942.';
       if (promptStr.includes('CLAUDE_SYS_STR')) return 'CLAUDE_SYS_STR: Hello!';
       if (promptStr.includes('CLAUDE_SYS_ARR') || promptStr.includes('ECHO-519')) {
@@ -294,7 +338,13 @@ beforeAll(async () => {
         stop_sequence: stopSeq ? 'STOP_MARKER' : null,
         content,
         usage: {
-          input_tokens: promptStr.includes('CRITICAL_AUDIT_RECORD') ? 4000 : 30,
+          input_tokens: promptStr.includes('CRITICAL_AUDIT_RECORD')
+            ? 4000
+            : promptStr.includes('LUMEN-742')
+              ? 105
+              : promptStr.includes('Reply with only the two letters OK')
+                ? 22
+                : 30,
           output_tokens: isTrunc ? 24 : 40,
           cache_creation_input_tokens: isCache && promptStr.includes('ETA') ? 2100 : 0,
           cache_read_input_tokens: isCache && promptStr.includes('status') ? 2100 : 0,
@@ -387,6 +437,15 @@ describe('End-to-end mock gateway audit, proxy buffering detection, storage, and
     // Verify Anti-Degradation deterministic grading hit 100/100 on mock exact answers
     expect(m.authenticity?.antiDegradation?.overallScore).toBe(100);
 
+    // Verify Remote Prompt Injection Forensics passed cleanly on mock
+    expect(m.authenticity?.promptInjection?.verdict).toBe('clean');
+    expect(m.authenticity?.promptInjection?.status).toBe('pass');
+
+    // Verify Audited-Model Self-Diagnosis ran automatically in default CLI mode
+    expect(report.diagnosis?.source).toBe('audited_model');
+    expect(report.diagnosis?.analyzerModel).toBe('claude-sonnet-5');
+    expect(report.diagnosis?.issues.length).toBeGreaterThan(0);
+
     // Verify Streaming Performance TTFT & TPOT & non-buffering
     expect(m.performance?.successCount).toBe(2);
     expect(m.performance?.ttftMs.p50).toBeGreaterThan(0);
@@ -450,10 +509,12 @@ describe('End-to-end mock gateway audit, proxy buffering detection, storage, and
         protocol: false,
         fingerprint: false,
         tokenizer: false,
+        promptInjection: false,
         antiDegradation: false,
         performance: false,
         stability: true,
       },
+      diagnosisMode: 'defer',
       stability: {
         sequentialCount: 1,
         burstWaves: 1,
@@ -462,6 +523,7 @@ describe('End-to-end mock gateway audit, proxy buffering detection, storage, and
       },
     });
     expect(report.models.length).toBe(2);
+    expect(report.diagnosis).toBeUndefined();
     expect(report.models.map((m) => m.model)).toEqual(['claude-sonnet-5', 'gpt-6-sol']);
     expect(report.models.every((m) => m.stability?.availabilityPct === 100)).toBe(true);
     const html = formatHtmlReport(report);

@@ -33,6 +33,7 @@ import { runStabilityAudit } from './stability/runner.js';
 import { runBoundarySuite } from './boundary/runner.js';
 import { executeInstrumentedRequest } from './http-client.js';
 import { gradeFromScore, summarizeUsageLedger, type UsageLedgerEntry } from './stats.js';
+import { runAuditedModelDiagnosis } from './diagnosis.js';
 
 export interface RunAuditCallbacks {
   onProgress?: (event: AuditProgressEvent) => void;
@@ -45,6 +46,7 @@ function defaultModulesForPreset(preset: AuditPreset, overrides?: AuditConfig['m
     protocol: true,
     fingerprint: true,
     tokenizer: preset !== 'quick',
+    promptInjection: true,
     antiDegradation: true,
     performance: true,
     stability: true,
@@ -325,11 +327,14 @@ export async function runFullAudit(
     (modules.protocol ? (isHarness ? 6 : 22) : 0) +
     (modules.fingerprint ? 4 : 0) +
     (modules.tokenizer ? 3 : 0) +
+    (modules.promptInjection ? (isHarness ? 1 : 4) : 0) +
     (modules.antiDegradation ? (preset === 'quick' ? 3 : 5) : 0) +
     (modules.performance ? (config.benchmarkSamples ?? (preset === 'quick' ? 3 : preset === 'deep' ? 6 : 4)) : 0) +
     stabilityPlannedCount +
     boundaryPlannedCount;
-  totalSteps = 2 + Math.max(1, targetModels.length) * Math.max(1, perModelSteps);
+  const diagnosisMode = config.diagnosisMode ?? 'auto';
+  const willRunSelfDiagnosis = diagnosisMode === 'auto' || diagnosisMode === 'self';
+  totalSteps = 2 + Math.max(1, targetModels.length) * Math.max(1, perModelSteps) + (willRunSelfDiagnosis ? 1 : 0);
 
   // 2. Gateway Auxiliary Probes (HTTP API mode only)
   let auxiliaryProbes: ProtocolProbeResult[] = [];
@@ -487,9 +492,12 @@ export async function runFullAudit(
             callbacks.signal,
           ));
 
-    // 3b. 4-Layer Authenticity & Anti-Degradation Audit
+    // 3b. Multi-Layer Authenticity, Prompt Injection & Anti-Degradation Audit
     let authenticityReport: ModelAuditReport['authenticity'];
-    if ((modules.fingerprint || modules.tokenizer || modules.antiDegradation) && !callbacks.signal?.aborted) {
+    if (
+      (modules.fingerprint || modules.tokenizer || modules.promptInjection || modules.antiDegradation) &&
+      !callbacks.signal?.aborted
+    ) {
       const auth = await runAuthenticityAudit({
         baseUrl: config.baseUrl,
         apiKey: config.apiKey,
@@ -501,6 +509,7 @@ export async function runFullAudit(
         reasoningEffort: config.reasoningEffort,
         runFingerprint: modules.fingerprint,
         runTokenizer: modules.tokenizer,
+        runPromptInjection: modules.promptInjection,
         runAntiDegradation: modules.antiDegradation,
         quickAntiDegradation: preset === 'quick',
         protocolForensics:
@@ -745,7 +754,6 @@ export async function runFullAudit(
   const sanitizedBaseUrl = harness
     ? `harness://${harness}`
     : normalizeBaseUrl(config.baseUrl!).href.replace(/\/+$/, '');
-  const finishedAt = new Date().toISOString();
   const report: AuditReport = {
     id: runId,
     schemaVersion: 'model-check.report.v1',
@@ -754,7 +762,7 @@ export async function runFullAudit(
     harness,
     harnessPreflight,
     createdAt: startedAt,
-    finishedAt,
+    finishedAt: new Date().toISOString(),
     durationMs: Math.round(performance.now() - t0),
     baseUrl: sanitizedBaseUrl,
     preset,
@@ -764,6 +772,24 @@ export async function runFullAudit(
     models: modelReports,
     totalUsage: summarizeUsageLedger(globalLedger, undefined, locale),
   };
+
+  // 4. Optional LLM-Powered Diagnostic Summary via Audited Model (CLI / Web UI default; deferred when run by Skill Agent)
+  if (willRunSelfDiagnosis && report.models.length > 0 && !callbacks.signal?.aborted) {
+    report.diagnosis = await runAuditedModelDiagnosis(report, {
+      baseUrl: config.baseUrl,
+      apiKey: config.apiKey,
+      harness,
+      harnessBinaryPath: harnessPreflight?.binaryPath,
+      diagnosisModel: config.diagnosisModel,
+      locale,
+      timeoutMs,
+      signal: callbacks.signal,
+      extraHeaders: config.extraHeaders,
+      onProgress: (msg) => emitProgress('diagnosis', msg, { advance: true }),
+    });
+    report.finishedAt = new Date().toISOString();
+    report.durationMs = Math.round(performance.now() - t0);
+  }
 
   emitProgress(
     'complete',

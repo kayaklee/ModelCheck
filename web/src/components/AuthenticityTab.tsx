@@ -280,6 +280,99 @@ export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityRep
         </div>
       </div>
 
+      {/* Layer 3B: Remote Extra Prompt Injection Forensics */}
+      {auth.promptInjection && (
+        <div className="mc-surface rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <ShieldAlert
+                className={`w-4 h-4 ${
+                  auth.promptInjection.verdict === 'confirmed'
+                    ? 'text-rose-400'
+                    : auth.promptInjection.verdict === 'suspected'
+                      ? 'text-amber-400'
+                      : 'text-emerald-400'
+                }`}
+              />
+              <h3 className="text-sm font-semibold">Layer 3B · 远端额外提示词注入取证 (Prompt Injection Forensics)</h3>
+            </div>
+            <div className="flex items-center gap-2 text-xs font-mono">
+              <ProbeStatusBadge status={auth.promptInjection.status} />
+              <span className="text-slate-400">
+                {auth.promptInjection.verdict.toUpperCase()} ({auth.promptInjection.confidencePct}%)
+              </span>
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-300">{auth.promptInjection.summary}</p>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono">
+            <div className="mc-subtle rounded-lg p-3">
+              <div className="text-slate-400">裸请求输入 Token</div>
+              <div className="font-semibold text-sm mt-0.5">
+                {auth.promptInjection.bareInputTokens.join(' / ') || '—'} tok
+              </div>
+              <div className="text-[11px] text-slate-400">
+                估算注入 ~{auth.promptInjection.estimatedInjectedTokens ?? 0} tok
+              </div>
+            </div>
+            <div className="mc-subtle rounded-lg p-3">
+              <div className="text-slate-400">极短请求缓存侧信道</div>
+              <div
+                className={`font-semibold text-sm mt-0.5 ${
+                  auth.promptInjection.unexpectedCacheReadTokens >= 256 ? 'text-rose-400' : 'text-emerald-400'
+                }`}
+              >
+                {auth.promptInjection.unexpectedCacheReadTokens} tok
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {auth.promptInjection.dynamicBaselineDrift ? '存在动态漂移!' : '基线稳定'}
+              </div>
+            </div>
+            <div className="mc-subtle rounded-lg p-3">
+              <div className="text-slate-400">System Prompt 差值</div>
+              <div className="font-semibold text-sm mt-0.5">
+                {auth.promptInjection.userSystemPromptBehavior}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Δ {auth.promptInjection.systemPromptDeltaTokens ?? '—'} tok
+              </div>
+            </div>
+            <div className="mc-subtle rounded-lg p-3">
+              <div className="text-slate-400">幽灵工具 / 人设泄露</div>
+              <div
+                className={`font-semibold text-sm mt-0.5 ${
+                  auth.promptInjection.phantomToolsDetected.length > 0 ||
+                  auth.promptInjection.personaBleedSignals.length > 0
+                    ? 'text-rose-400'
+                    : 'text-emerald-400'
+                }`}
+              >
+                {auth.promptInjection.phantomToolsDetected.length} 工具 ·{' '}
+                {auth.promptInjection.personaBleedSignals.length} 人设
+              </div>
+              <div className="text-[11px] text-slate-400 truncate">
+                {[...auth.promptInjection.phantomToolsDetected, ...auth.promptInjection.personaBleedSignals].join(', ') || '无'}
+              </div>
+            </div>
+          </div>
+
+          {auth.promptInjection.checks.length > 0 && (
+            <div className="space-y-1.5 text-xs">
+              {auth.promptInjection.checks.map((ck) => (
+                <div key={ck.id} className="mc-subtle rounded-lg px-3 py-2 flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-medium text-slate-200">{ck.name}</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">{ck.detail}</div>
+                  </div>
+                  <ProbeStatusBadge status={ck.status} />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Layer 4: Anti-Degradation Deterministic Intelligence Battery */}
       {auth.antiDegradation && (
         <div className="mc-surface rounded-xl p-5 space-y-4">

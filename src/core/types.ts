@@ -31,6 +31,32 @@ export type AuthenticityVerdict =
 
 export type AuditPreset = 'quick' | 'standard' | 'deep';
 
+export type PromptInjectionVerdict =
+  | 'clean'
+  | 'suspected'
+  | 'confirmed'
+  | 'harness_expected'
+  | 'inconclusive'
+  | 'not_run';
+
+export type DiagnosisMode = 'auto' | 'self' | 'defer' | 'none';
+
+export type DiagnosisSource = 'agent' | 'audited_model' | 'rule_fallback';
+
+export type DiagnosisSeverity = 'critical' | 'high' | 'medium' | 'low' | 'info';
+
+export type DiagnosisCategory =
+  | 'authenticity'
+  | 'prompt_injection'
+  | 'protocol'
+  | 'multimodal'
+  | 'stability'
+  | 'boundary'
+  | 'performance'
+  | 'billing'
+  | 'auxiliary'
+  | 'overall';
+
 export interface HarnessPreflightResult {
   harness: HarnessName;
   displayName: string;
@@ -66,11 +92,20 @@ export interface AuditConfig {
     protocol?: boolean;
     fingerprint?: boolean;
     tokenizer?: boolean;
+    promptInjection?: boolean;
     antiDegradation?: boolean;
     performance?: boolean;
     stability?: boolean;
     boundary?: boolean;
   };
+  /**
+   * LLM-powered diagnostic summary mode:
+   * - 'auto' / 'self': use the audited model itself to analyze detected issues (default for CLI & Web UI).
+   * - 'defer' / 'none': skip calling the audited model (used when a Skill Agent analyzes directly and injects via `render`).
+   */
+  diagnosisMode?: DiagnosisMode;
+  /** Optional explicit model ID to run self-diagnosis with (defaults to best working audited model). */
+  diagnosisModel?: string;
   /** Protocol surfaces to probe when protocol module is enabled. Defaults to all 5 surfaces. */
   protocolSurfaces?: ProtocolSurface[];
   /** Number of streaming latency samples per model for performance benchmark (default: 3 quick, 5 standard, 8 deep). */
@@ -564,6 +599,53 @@ export interface AntiDegradationSummary {
   tasks: AntiDegradationTaskResult[];
 }
 
+export interface PromptInjectionCheckItem {
+  id:
+    | 'bare_token_overhead'
+    | 'cache_side_channel'
+    | 'system_prompt_differential'
+    | 'phantom_tools_and_persona'
+    | 'clean_room_behavioral';
+  name: string;
+  status: ProbeStatus;
+  detail: string;
+  evidence?: string;
+}
+
+export interface PromptInjectionReport {
+  status: ProbeStatus;
+  verdict: PromptInjectionVerdict;
+  protocolUsed: ApiFormat;
+  confidencePct: number;
+  /** Reported input tokens for repeated minimal bare user messages with NO system prompt and NO tools. */
+  bareInputTokens: number[];
+  /** Expected upper bound of bare chat-template tokens for this protocol. */
+  expectedBareBaselineMax: number;
+  /** Estimated injected hidden tokens on bare prompt: max(0, min(bareInputTokens) - expectedBareBaselineMax). */
+  estimatedInjectedTokens: number | null;
+  /** True when identical bare requests report fluctuating input_tokens. */
+  dynamicBaselineDrift: boolean;
+  /** Cache read/write tokens observed on a tiny (<30 tok) bare prompt — proves a large hidden prefix upstream. */
+  unexpectedCacheReadTokens: number;
+  /** Observed token delta when adding a known benign ~60-token system prompt. */
+  systemPromptDeltaTokens?: number | null;
+  /** Expected token delta for the added known system prompt + user text delta. */
+  expectedSystemPromptDeltaTokens?: number | null;
+  /** Whether the explicit benign user system prompt was honored or silently dropped/overridden. */
+  userSystemPromptBehavior: 'honored' | 'overridden_or_dropped' | 'untested';
+  /** Concrete callable tool/function names visible to the model even though 0 tools were sent. */
+  phantomToolsDetected: string[];
+  /** Specific third-party agent/harness/brand persona signals observed in model introspection. */
+  personaBleedSignals: string[];
+  /** Concise non-adversarial summary of extra system/developer instructions reported by the model. */
+  reportedExtraInstructionSummary?: string;
+  summary: string;
+  signals: string[];
+  checks: PromptInjectionCheckItem[];
+  usage: NormalizedUsage;
+  error?: string;
+}
+
 export interface ForensicsSignalSummary {
   reportedModelsObserved: string[];
   modelEchoMatchesRequested: boolean;
@@ -586,6 +668,7 @@ export interface AuthenticityReport {
   dubias?: DubiasAnalysisSummary;
   modelTraceOpenSet?: ModelTraceOpenSetSummary;
   tokenizer?: TokenizerProbeSummary;
+  promptInjection?: PromptInjectionReport;
   antiDegradation?: AntiDegradationSummary;
   forensics: ForensicsSignalSummary;
 }
@@ -769,6 +852,54 @@ export interface ModelAuditReport {
   usage: UsageAccountingSummary;
 }
 
+export interface DiagnosticIssueAnalysis {
+  id: string;
+  severity: DiagnosisSeverity;
+  category: DiagnosisCategory;
+  /** Affected model ID, or 'global' for gateway/auxiliary issues, or 'all' across models. */
+  model: string;
+  /** Short, concrete issue title. */
+  title: string;
+  /** Exact probe IDs, task names, or metrics covered by this issue cluster. */
+  affectedItems: string[];
+  /** Concise, evidence-grounded root-cause analysis. */
+  rootCause: string;
+  /** Practical impact on real production or agent workloads. */
+  impact: string;
+  /** Concrete actionable remediation or workaround. */
+  recommendation: string;
+}
+
+export interface ModelDiagnosticHighlight {
+  model: string;
+  readiness: 'production_ready' | 'usable_with_caveats' | 'not_recommended';
+  summary: string;
+  recommendedProtocol?: string;
+}
+
+export interface DiagnosticAnalysis {
+  /** Who produced this analysis: Skill Agent directly, audited LLM, or deterministic rule fallback. */
+  source: DiagnosisSource;
+  /** Identifier of the analyzer (e.g. 'Agent (Skill)' or audited model ID or 'rule-engine'). */
+  analyzerModel: string;
+  locale: ReportLocale;
+  generatedAt: string;
+  /** 2-4 sentence executive diagnostic overview across the whole audit report. */
+  executiveSummary: string;
+  /** Overall risk posture derived from all findings. */
+  overallRisk: 'low' | 'medium' | 'high' | 'critical';
+  /** Structured root-cause analysis covering all detected problems/warnings, grouped cleanly. */
+  issues: DiagnosticIssueAnalysis[];
+  /** Optional per-model production-readiness highlights. */
+  modelHighlights?: ModelDiagnosticHighlight[];
+  /** Top prioritized action items across the audit. */
+  keyRecommendations?: string[];
+  /** Transparent note if self-diagnosis fell back to deterministic analysis. */
+  fallbackReason?: string;
+  /** Optional token usage of the diagnostic LLM call itself (kept separate from audited metrics). */
+  analysisUsage?: NormalizedUsage;
+}
+
 export interface AuditReport {
   id: string;
   schemaVersion: 'model-check.report.v1';
@@ -787,6 +918,8 @@ export interface AuditReport {
   auxiliaryProbes: ProtocolProbeResult[];
   models: ModelAuditReport[];
   totalUsage: UsageAccountingSummary;
+  /** LLM-powered diagnostic summary & root-cause analysis (from Skill Agent or audited model). */
+  diagnosis?: DiagnosticAnalysis;
 }
 
 export interface AuditProgressEvent {
@@ -799,10 +932,12 @@ export interface AuditProgressEvent {
     | 'protocol'
     | 'fingerprint'
     | 'tokenizer'
+    | 'prompt_injection'
     | 'anti_degradation'
     | 'performance'
     | 'stability'
     | 'boundary'
+    | 'diagnosis'
     | 'complete'
     | 'error';
   model?: string;

@@ -186,6 +186,14 @@ if (mIdx >= 0 && args[mIdx + 1]) model = args[mIdx + 1];
 let text = 'HARNESS_OK';
 if (hasSchema) {
   text = JSON.stringify({ order_id: 'TR-2048', status: 'shipped' });
+} else if (/executiveSummary/.test(prompt) && /overallRisk/.test(prompt)) {
+  text = JSON.stringify({
+    executiveSummary: '本地 Claude Code Harness 各项核心能力正常，未发现高危异常。',
+    overallRisk: 'low',
+    issues: [],
+    modelHighlights: [{ model, readiness: 'production_ready', recommendedProtocol: 'harness', summary: '状态良好' }],
+    keyRecommendations: ['可直接用于日常开发任务']
+  });
 } else if (/KILO-942/i.test(prompt)) {
   text = '[HARNESS_OK] Confirmed ticket KILO-942.';
 } else if (/HARNESS_OK/i.test(prompt)) {
@@ -251,6 +259,7 @@ console.log(JSON.stringify({
         protocol: true,
         fingerprint: false,
         tokenizer: false,
+        promptInjection: true,
         antiDegradation: false,
         performance: true,
         stability: true,
@@ -265,6 +274,9 @@ console.log(JSON.stringify({
     expect(report.models).toHaveLength(1);
     const m = report.models[0];
     expect(m.primaryProtocol).toBe('harness');
+    expect(m.authenticity?.promptInjection?.verdict).toBe('harness_expected');
+    expect(report.diagnosis?.source).toBe('audited_model');
+    expect(report.diagnosis?.overallRisk).toBe('low');
     expect(m.protocolSummary.surfaces[0]?.surface).toBe('harness');
     expect(m.protocolSummary.surfaces[0]?.passed).toBeGreaterThanOrEqual(4);
     expect(m.performance?.sampleCount).toBe(2);

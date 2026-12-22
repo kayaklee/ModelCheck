@@ -34,7 +34,11 @@
    - `--surfaces <list>`: Restrict HTTP protocol surfaces (`auxiliary,openai_chat,openai_responses,anthropic_messages,gemini_native`).
    - `--stability-seq <n>`, `--stability-waves <n>`, `--stability-concurrency <n>`, `--stability-interval <ms>`: Customize stability waves.
    - `--context-tiers <list>`: Comma-separated long-context needle & silent-truncation ladder tiers (e.g. `16k,48k,96k`).
-   - Module toggles: `--no-discovery`, `--no-protocol`, `--no-fingerprint`, `--no-tokenizer`, `--no-degradation`, `--no-performance`, `--no-stability`, `--no-boundary`, `--no-cache`, `--no-vision`, `--no-forensics`.
+   - Module toggles: `--no-discovery`, `--no-protocol`, `--no-fingerprint`, `--no-tokenizer`, `--no-prompt-injection`, `--no-degradation`, `--no-performance`, `--no-stability`, `--no-boundary`, `--no-cache`, `--no-vision`, `--no-forensics`.
+   - AI diagnostic summary options:
+     - `--diagnosis <auto|self|defer|none>`: Default `auto` uses the audited model itself to analyze all detected issues when executed from CLI; pass `defer` when executed by an Agent via Skill so the Agent analyzes the compact digest directly and injects its analysis via `render`.
+     - `--diagnosis-model <model>`: Optional explicit model ID for self-diagnosis.
+     - `--out-digest [path]`: Write compact structured issue digest JSON (`model-check.digest.v1`) for Agent-side diagnosis.
    - Report outputs:
      - `--out-dir <dir>`: Base directory for exported reports (default: `./output/reports`).
      - `--out-html [path]`: Standalone interactive HTML report **and** automatic sibling A4 print-ready PDF (`<same-stem>.pdf`) with all collapsible content expanded. Omit path for timestamped filenames under `output/reports/`, pass a bare filename to place under `output/reports/`, or pass an explicit path.
@@ -45,10 +49,16 @@
      - `--no-save`: Skip persisting the run to local SQLite history (`output/history.sqlite`).
 
 4. `stability (-b <url> -k <key> | --harness <claude|agy|codex>) [options]`
-   Focused stability & concurrency stress test only (`--seq`, `--waves`, `-c/--concurrency`, `--interval`, `--lang`, `--out-dir`, `--out-html`, `--out-pdf`, `--no-pdf`, `--out-md`, `--out-json`).
+   Focused stability & concurrency stress test only (`--seq`, `--waves`, `-c/--concurrency`, `--interval`, `--lang`, `--diagnosis`, `--out-dir`, `--out-html`, `--out-pdf`, `--no-pdf`, `--out-md`, `--out-json`, `--out-digest`).
 
-5. `history [-n <limit>]`
+5. `render <inputJson> [--diagnosis-file <path> | --diagnosis-json <json>] [--analyzer <name>] [--lang <auto|zh|en>] [--out-html [path]] [--out-pdf [path]] [--out-json [path]] [--out-md [path]]`
+   Injects an Agent-produced `DiagnosticAnalysis` JSON into a saved `AuditReport` JSON, updates SQLite history, and renders final HTML + A4 PDF / Markdown / JSON reports.
+
+6. `diagnose <inputJson> [--dump-digest] [-b <url> -k <key> | --harness <claude|agy|codex>] [-m <model>] [--out-html [path]]`
+   Either dumps the compact issue digest (`--dump-digest`) for external/Agent analysis, or invokes an audited/specified model to generate AI diagnostic analysis on a previously saved JSON report and re-render outputs.
+
+7. `history [-n <limit>]`
    Lists locally saved SQLite audit runs from `output/history.sqlite`.
 
-6. `ui [-p <port>] [--host <host>]`
+8. `ui [-p <port>] [--host <host>]`
    Starts the local Web Studio dashboard (`http://127.0.0.1:4789`), supporting both HTTP API and local harness auditing plus JSON / Markdown / HTML / A4 PDF export.

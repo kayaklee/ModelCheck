@@ -16,6 +16,7 @@ import {
   preflightHarness,
 } from '../core/harness/runner.js';
 import { detectSystemLocale } from '../core/locale.js';
+import { extractReportIssueDigest, normalizeDiagnosticAnalysis } from '../core/diagnosis.js';
 import { renderA4PdfBuffer } from '../core/pdf-reporter.js';
 import { formatHtmlReport, formatMarkdownReport } from '../core/reporters.js';
 import { AuditStorage } from '../core/storage.js';
@@ -304,6 +305,48 @@ export async function startWebServer(opts: WebServerOptions = {}) {
         req.on('close', () => {
           job.subscribers.delete(res);
         });
+        return;
+      }
+
+      // Compact issue digest for an audit report
+      const digestMatch = /^\/api\/audits\/([^/]+)\/digest$/.exec(pathname);
+      if (method === 'GET' && digestMatch) {
+        const id = digestMatch[1];
+        const report = jobs.get(id)?.report ?? storage.getReport(id);
+        if (!report) {
+          sendJson(res, 404, { error: 'Report not found.' });
+          return;
+        }
+        sendJson(res, 200, extractReportIssueDigest(report));
+        return;
+      }
+
+      // Inject or update Agent/external diagnosis on a saved report
+      const diagnosisMatch = /^\/api\/audits\/([^/]+)\/diagnosis$/.exec(pathname);
+      if (method === 'POST' && diagnosisMatch) {
+        const id = diagnosisMatch[1];
+        const report = jobs.get(id)?.report ?? storage.getReport(id);
+        if (!report) {
+          sendJson(res, 404, { error: 'Report not found.' });
+          return;
+        }
+        const body = await readJsonBody<Record<string, unknown>>(req);
+        const normalized = normalizeDiagnosticAnalysis(body, {
+          source: 'agent',
+          analyzerModel: typeof body.analyzerModel === 'string' ? body.analyzerModel : 'Agent (Skill)',
+          locale: report.locale ?? detectSystemLocale(),
+        });
+        if (!normalized) {
+          sendJson(res, 400, { error: 'Invalid diagnosis payload: executiveSummary is required.' });
+          return;
+        }
+        report.diagnosis = normalized;
+        try {
+          storage.saveReport(report);
+        } catch {
+          // non-fatal
+        }
+        sendJson(res, 200, report.diagnosis);
         return;
       }
 

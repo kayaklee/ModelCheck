@@ -79,10 +79,12 @@ export function ConfigPanel(props: ConfigPanelProps) {
   const [modProtocol, setModProtocol] = useState(true);
   const [modFingerprint, setModFingerprint] = useState(true);
   const [modTokenizer, setModTokenizer] = useState(true);
+  const [modPromptInjection, setModPromptInjection] = useState(true);
   const [modDegradation, setModDegradation] = useState(true);
   const [modPerformance, setModPerformance] = useState(true);
   const [modStability, setModStability] = useState(true);
   const [modBoundary, setModBoundary] = useState(true);
+  const [enableSelfDiagnosis, setEnableSelfDiagnosis] = useState(true);
   const [includeCache, setIncludeCache] = useState(true);
   const [includeVision, setIncludeVision] = useState(true);
   const [includeForensics, setIncludeForensics] = useState(true);
@@ -171,11 +173,13 @@ export function ConfigPanel(props: ConfigPanelProps) {
       includeCacheProbes: includeCache,
       includeVisionProbes: includeVision,
       includeForensicProbes: includeForensics,
+      diagnosisMode: enableSelfDiagnosis ? 'auto' : 'none',
       modules: {
         discovery: true,
         protocol: modProtocol,
         fingerprint: modFingerprint,
         tokenizer: modTokenizer,
+        promptInjection: modPromptInjection,
         antiDegradation: modDegradation,
         performance: modPerformance,
         stability: modStability,
@@ -550,6 +554,10 @@ export function ConfigPanel(props: ConfigPanelProps) {
                   自适应贝叶斯分词器探针 (62 类)
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={modPromptInjection} onChange={(e) => setModPromptInjection(e.target.checked)} />
+                  远端额外提示词注入取证 (裸输入/缓存侧信道/幽灵工具)
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={modDegradation} onChange={(e) => setModDegradation(e.target.checked)} />
                   防降智能力体检 (约束优化/状态机/长文/排错)
                 </label>
@@ -594,6 +602,10 @@ export function ConfigPanel(props: ConfigPanelProps) {
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={includeVision} onChange={(e) => setIncludeVision(e.target.checked)} />
                   多模态 base64 PNG 视觉测试
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input type="checkbox" checked={enableSelfDiagnosis} onChange={(e) => setEnableSelfDiagnosis(e.target.checked)} />
+                  AI 问题诊断概要（由被测模型生成根因分析）
                 </label>
                 <div className="flex items-center justify-between pt-1">
                   <span className="text-slate-400">主探测协议:</span>

@@ -6,12 +6,14 @@ description: >-
   Use this skill whenever the user wants to audit, test, or verify an LLM API provider / relay / gateway
   or a local CLI harness: running immediate fail-fast auth preflight for local harnesses, discovering
   available models, checking whether models are authentic or spoofed/degraded (Dubias 84-model
-  fingerprint + ModelTrace v6 open-set + adaptive Bayesian tokenizer + Thinking signature tamper
-  forensics + deterministic anti-degradation tasks), probing multi-protocol compatibility (OpenAI Chat,
-  OpenAI Responses, Anthropic Messages, Gemini Native) or local harness capabilities, measuring
-  TTFT / TPOT / TPS latency, running stability & concurrency stress tests, accounting token usage &
-  cost, and generating both a self-contained interactive HTML report and a fully-expanded A4 print-ready
-  PDF report in the user's local system language (Chinese on Chinese locales, English otherwise).
+  fingerprint + ModelTrace v6 open-set + adaptive Bayesian tokenizer + remote extra prompt-injection
+  forensics + Thinking signature tamper forensics + deterministic anti-degradation tasks), probing
+  multi-protocol compatibility (OpenAI Chat, OpenAI Responses, Anthropic Messages, Gemini Native)
+  or local harness capabilities, measuring TTFT / TPOT / TPS latency, running stability & concurrency
+  stress tests, accounting token usage & cost, performing Agent-native root-cause diagnostic analysis
+  on all detected issues, and generating both a self-contained interactive HTML report and a
+  fully-expanded A4 print-ready PDF report in the user's local system language (Chinese on Chinese
+  locales, English otherwise).
 ---
 
 # Model-Check · 一站式大模型质量检测 Skill
@@ -99,16 +101,18 @@ bash "<skill_dir>/scripts/model-check.sh" \
   - 其余选项格式为：`<model_id> [指纹库已收录]` 或 `<model_id> [未收录]`（把 `inFingerprintBank` 状态直接写在点选项上）。
   - 若拉取到的模型数 `<= 15`，**全部**列为独立可点选项；若 `> 15`，优先列出前 14 个核心/指纹库已收录模型（其余可通过小组件自带的 Other 输入框补充）。
 
-### Step 3 · 解析点选结果并执行检测，同步生成交互式 HTML + A4 排版 PDF
+### Step 3 · 解析点选结果并执行检测（Skill 模式下延迟诊断，导出问题摘要供当前 Agent 亲自分析）
 
 用户提交 `ask_question` 点选小组件后：
 1. 组装待测模型参数：
    - 若用户勾选了包含 `全部模型` 的选项 → 使用 `--model all`
    - 否则 → 提取用户勾选的每个模型选项开头的原始 `<model_id>`（去掉末尾的 ` [指纹库已收录]` / ` [未收录]` 标签），拼成逗号分隔字符串 `--model "model-a,model-b"`
-2. 报告路径与语言规则：
-   - 保存到 `./output/reports/model-check-report-<YYYYMMDD-HHmmss>.html`；CLI 在写入 `.html` 的同时会**自动生成同名 A4 纸张排版 PDF**（`./output/reports/model-check-report-<YYYYMMDD-HHmmss>.pdf`），无需额外参数（若用户明确不需要 PDF 可加 `--no-pdf`）。
-   - 报告语言默认自动检测本机系统语言（`--lang auto`：中文系统生成中文，非中文系统生成英文）；仅在用户明确指定语言时传入 `--lang zh` 或 `--lang en`。
-3. 执行审计命令：
+2. **双源 AI 诊断分流原则**：
+   - **通过本 Skill 由 Agent 执行时**：必须向 CLI 传入 `--diagnosis defer`（跳过调用被测远端模型自分析），并导出 `--out-json` 与紧凑的 `--out-digest`，随后在 **Step 3.5 由当前 Agent 直接对所有问题进行根因分析**，再通过 `render` 一次性生成最终 HTML + A4 PDF（避免渲染两次，也避免浪费被测模型额度）。
+   - （注：用户直接在命令行运行 `model-check check` 时，默认 `--diagnosis auto` 会自动使用被测模型自身完成问题诊断分析。）
+3. 报告语言规则：
+   - 默认自动检测本机系统语言（`--lang auto`：中文系统生成中文，非中文系统生成英文）；仅在用户明确指定语言时传入 `--lang zh` 或 `--lang en`。
+4. 执行审计命令（先产出 `.json` 与轻量 `-digest.json`）：
 
 **模式 A（HTTP API · 全面检测）**：
 ```bash
@@ -118,7 +122,9 @@ bash "<skill_dir>/scripts/model-check.sh" \
   -k "<api_key>" \
   --model "<selected_models_or_all>" \
   --preset "<quick|standard|deep>" \
-  --out-html "./output/reports/model-check-report-<YYYYMMDD-HHmmss>.html"
+  --diagnosis defer \
+  --out-json "./output/reports/model-check-report-<YYYYMMDD-HHmmss>.json" \
+  --out-digest "./output/reports/model-check-digest-<YYYYMMDD-HHmmss>.json"
 ```
 
 **模式 B（本地 Harness · 全面检测）**：
@@ -128,7 +134,9 @@ bash "<skill_dir>/scripts/model-check.sh" \
   --harness "<claude|agy|codex>" \
   --model "<selected_models_or_all>" \
   --preset "<quick|standard|deep>" \
-  --out-html "./output/reports/model-check-report-<YYYYMMDD-HHmmss>.html"
+  --diagnosis defer \
+  --out-json "./output/reports/model-check-report-<YYYYMMDD-HHmmss>.json" \
+  --out-digest "./output/reports/model-check-digest-<YYYYMMDD-HHmmss>.json"
 ```
 
 **若用户选择了“仅测稳定性与并发压测”**：
@@ -138,23 +146,75 @@ bash "<skill_dir>/scripts/model-check.sh" \
   stability -b "<base_url>" -k "<api_key>" \
   --model "<selected_models_or_all>" \
   --seq 5 --waves 3 --concurrency 4 \
-  --out-html "./output/reports/model-check-stability-<YYYYMMDD-HHmmss>.html"
+  --diagnosis defer \
+  --out-json "./output/reports/model-check-stability-<YYYYMMDD-HHmmss>.json" \
+  --out-digest "./output/reports/model-check-stability-digest-<YYYYMMDD-HHmmss>.json"
 
 # 本地 Harness 模式：
 bash "<skill_dir>/scripts/model-check.sh" \
   stability --harness "<claude|agy|codex>" \
   --model "<selected_models_or_all>" \
   --seq 5 --waves 3 --concurrency 4 \
-  --out-html "./output/reports/model-check-stability-<YYYYMMDD-HHmmss>.html"
+  --diagnosis defer \
+  --out-json "./output/reports/model-check-stability-<YYYYMMDD-HHmmss>.json" \
+  --out-digest "./output/reports/model-check-stability-digest-<YYYYMMDD-HHmmss>.json"
 ```
 
 > 耗时提示：单个模型 `quick` 约需 1.5–3 分钟，`standard` 约需 3–5 分钟；本地 Harness 单次子进程调用略慢于直连 HTTP，建议将 `NotificationTimeoutSeconds` 设为充足值（例如 `模型数 × 420`，最高 `1800` 秒），并在后台运行等待系统唤醒通知，不要循环轮询。
 
+### Step 3.5 · 当前 Agent 直接完成问题根因分析，注入报告并渲染 HTML + A4 PDF
+
+审计命令完成后，**直接在本 Agent 内完成真正的问题根因分析**（无需再调用被测模型）：
+1. 读取轻量问题摘要文件 `./output/reports/model-check-digest-<YYYYMMDD-HHmmss>.json`（包含全部失败/告警探针、失败断言、响应摘录、真实性/远端提示词注入、多模态静默丢图、稳定性与边界问题）。
+2. 基于摘要中的真实证据进行分析，写出结构化诊断 JSON 文件 `./output/reports/model-check-diagnosis-<YYYYMMDD-HHmmss>.json`（语言与报告 `locale` 一致）：
+   - 覆盖摘要中的**所有**失败与告警项；共享同一技术根因的多项探针（如同一分组 403 禁用某协议面）合并为一条并在 `affectedItems` 中完整列出；
+   - 每条问题给出真正的技术根因（`rootCause`）、对实际业务/Agent 的影响（`impact`）和可执行建议（`recommendation`）；
+   - 结构示例：
+   ```json
+   {
+     "source": "agent",
+     "analyzerModel": "<当前 Agent 名称>",
+     "executiveSummary": "2-4 句话总览本次审计整体结论、亮点与最关键风险",
+     "overallRisk": "low | medium | high | critical",
+     "issues": [
+       {
+         "id": "issue-1",
+         "severity": "critical | high | medium | low | info",
+         "category": "authenticity | prompt_injection | protocol | multimodal | stability | boundary | performance | billing | auxiliary | overall",
+         "model": "<model_id | global | all>",
+         "title": "精炼问题标题",
+         "affectedItems": ["probe_id_1", "probe_id_2"],
+         "rootCause": "基于证据的简明技术根因分析",
+         "impact": "对开发/Agent 的实际影响",
+         "recommendation": "具体规避或修复方案"
+       }
+     ],
+     "modelHighlights": [
+       {
+         "model": "<model_id>",
+         "readiness": "production_ready | usable_with_caveats | not_recommended",
+         "recommendedProtocol": "openai_responses | anthropic_messages | openai_chat | gemini_native | harness",
+         "summary": "1-2 句生产可用性与使用建议"
+       }
+     ],
+     "keyRecommendations": ["按优先级排序的 2-4 条核心行动建议"]
+   }
+   ```
+3. 调用 `render` 命令将 Agent 的诊断分析写入报告 JSON + SQLite 历史库，并**同步渲染最终交互式 HTML + A4 排版 PDF**（无需额外参数，若明确不需要 PDF 可加 `--no-pdf`）：
+```bash
+bash "<skill_dir>/scripts/model-check.sh" \
+  render "./output/reports/model-check-report-<YYYYMMDD-HHmmss>.json" \
+  --diagnosis-file "./output/reports/model-check-diagnosis-<YYYYMMDD-HHmmss>.json" \
+  --analyzer "<当前 Agent 名称>" \
+  --out-json "./output/reports/model-check-report-<YYYYMMDD-HHmmss>.json" \
+  --out-html "./output/reports/model-check-report-<YYYYMMDD-HHmmss>.html"
+```
+
 ### Step 4 · 返回 HTML + A4 PDF 双报告与结构化总结
 
-审计完成后：
+审计与诊断渲染完成后：
 1. 第一时间给出**两个可点击的本地报告链接**：
-   - 离线交互式 HTML 报告：`[report-name.html](file:///absolute/path/to/report.html)`（支持多模型排序筛选、6 大交互标签页、明细折叠展开、中英文一键切换、深浅色主题切换）
-   - A4 排版 PDF 报告：`[report-name.pdf](file:///absolute/path/to/report.pdf)`（所有点击展开的标签页、折叠明细、防降智任务断言与探针细节均已完整铺开，匹配 A4 纸张分页打印与分享）
-2. 在回复中附上一张简明摘要表（模型 ID、综合评级、真实性结论、协议/Harness 兼容分、稳定性 SLA、TTFT/TPOT/TPS、总 Token 与估算费用）及最关键的风险提示（如网关丢弃 `json_schema`、HTTP 200 静默丢图、触发 429 限流、疑似套壳或降智等）。
-3. **安全红线**：回复文本、日志摘录及保存的报告路径中**绝对不要**出现完整明文 `api_key`。
+   - 离线交互式 HTML 报告：`[report-name.html](file:///absolute/path/to/report.html)`（顶部包含 Agent 深度问题诊断概要，支持多模型排序筛选、6 大交互标签页、明细折叠展开、中英文一键切换、深浅色主题切换）
+   - A4 排版 PDF 报告：`[report-name.pdf](file:///absolute/path/to/report.pdf)`（AI 诊断概要、所有展开的标签页、折叠明细、防降智任务断言与探针细节均已完整铺开，匹配 A4 纸张分页打印与分享）
+2. 在回复中附上一张简明摘要表（模型 ID、综合评级、真实性结论、远端提示词注入判定、协议/Harness 兼容分、稳定性 SLA、TTFT/TPOT/TPS、总 Token 与估算费用）及最关键的根因分析与行动建议。
+3. **安全红线**：回复文本、日志摘录、诊断 JSON 及保存的报告路径中**绝对不要**出现完整明文 `api_key`。

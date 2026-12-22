@@ -7,6 +7,7 @@ import type {
   ForensicsSignalSummary,
   HarnessName,
   NormalizedUsage,
+  PromptInjectionReport,
   TokenizerProbeSummary,
 } from '../types.js';
 import { executeInstrumentedRequest } from '../http-client.js';
@@ -18,6 +19,7 @@ import { analyzeWithDubias, parseNumbers } from './dubias-core.js';
 import { analyzeWithModelTraceOpenSet } from './modeltrace-v6.js';
 import { modelsMatchLoosely } from './expected-model.js';
 import { runTokenizerProbe } from './tokenizer-probe.js';
+import { runPromptInjectionProbe } from './prompt-injection.js';
 import { runAntiDegradationSuite } from '../intelligence/anti-degradation.js';
 
 export interface RunAuthenticityOptions {
@@ -31,6 +33,7 @@ export interface RunAuthenticityOptions {
   reasoningEffort?: string;
   runFingerprint: boolean;
   runTokenizer: boolean;
+  runPromptInjection?: boolean;
   runAntiDegradation: boolean;
   quickAntiDegradation?: boolean;
   /** Forensics signals already collected from protocol probes (thinking signature tamper, drop-thinking, etc.) */
@@ -38,7 +41,7 @@ export interface RunAuthenticityOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   extraHeaders?: Record<string, string>;
-  onProgress?: (phase: 'fingerprint' | 'tokenizer' | 'anti_degradation', message: string) => void;
+  onProgress?: (phase: 'fingerprint' | 'tokenizer' | 'prompt_injection' | 'anti_degradation', message: string) => void;
 }
 
 function buildFingerprintPayload(
@@ -262,6 +265,31 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
     });
   }
 
+  // ---------- Layer 3B: Remote Extra Prompt Injection Forensics ----------
+  let promptInjectionResult: PromptInjectionReport | undefined;
+  if (opts.runPromptInjection && !opts.signal?.aborted) {
+    promptInjectionResult = await runPromptInjectionProbe({
+      baseUrl: opts.baseUrl,
+      apiKey: opts.apiKey,
+      harness: opts.harness,
+      harnessBinaryPath: opts.harnessBinaryPath,
+      locale,
+      model: opts.model,
+      format: opts.format,
+      timeoutMs: opts.timeoutMs,
+      signal: opts.signal,
+      extraHeaders: opts.extraHeaders,
+      onProgress: (msg) => opts.onProgress?.('prompt_injection', msg),
+    });
+    if (promptInjectionResult.usage.totalTokens > 0 || promptInjectionResult.usage.estimatedInputTokens > 0) {
+      usageEntries.push({
+        module: 'prompt_injection',
+        success: promptInjectionResult.verdict !== 'inconclusive',
+        usage: promptInjectionResult.usage,
+      });
+    }
+  }
+
   // ---------- Layer 4: Anti-Degradation Intelligence Sanity Battery ----------
   let antiDegradationResult: AntiDegradationSummary | undefined;
   if (opts.runAntiDegradation && !opts.signal?.aborted) {
@@ -317,6 +345,7 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
     dubias: dubiasResult,
     modelTrace: modelTraceResult,
     tokenizer: tokenizerResult,
+    promptInjection: promptInjectionResult,
     antiDegradation: antiDegradationResult,
     forensics,
   });
@@ -329,6 +358,7 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
       dubias: dubiasResult,
       modelTraceOpenSet: modelTraceResult,
       tokenizer: tokenizerResult,
+      promptInjection: promptInjectionResult,
       antiDegradation: antiDegradationResult,
       forensics,
     },
@@ -342,6 +372,7 @@ function synthesizeAuthenticityVerdict(input: {
   dubias?: AuthenticityReport['dubias'];
   modelTrace?: AuthenticityReport['modelTraceOpenSet'];
   tokenizer?: TokenizerProbeSummary;
+  promptInjection?: PromptInjectionReport;
   antiDegradation?: AntiDegradationSummary;
   forensics: ForensicsSignalSummary;
 }): {
@@ -355,7 +386,7 @@ function synthesizeAuthenticityVerdict(input: {
   const reasons: string[] = [];
   const warnings: string[] = [];
 
-  if (!input.dubias && !input.tokenizer && !input.antiDegradation) {
+  if (!input.dubias && !input.tokenizer && !input.promptInjection && !input.antiDegradation) {
     return {
       overallVerdict: 'not_run',
       confidenceScore: 0,
@@ -553,6 +584,28 @@ function synthesizeAuthenticityVerdict(input: {
         `Detected ${input.forensics.proxyBufferingIncidents} suspected proxy-buffered / fake SSE stream incident(s).`,
       ),
     );
+  }
+
+  // 4B. Remote Extra Prompt Injection Forensics
+  if (input.promptInjection) {
+    const pi = input.promptInjection;
+    if (pi.verdict === 'confirmed') {
+      score -= 12;
+      warnings.push(pi.summary);
+    } else if (pi.verdict === 'suspected') {
+      score -= 5;
+      warnings.push(pi.summary);
+    } else if (pi.verdict === 'clean') {
+      reasons.push(
+        pickText(
+          locale,
+          `远端提示词注入检测干净：极简裸请求输入 ${pi.bareInputTokens.join('/') || '-'} tok、零幽灵工具、无第三方人设泄露，用户 System Prompt 正常生效。`,
+          `Remote prompt-injection check clean: bare input ${pi.bareInputTokens.join('/') || '-'} tok, 0 phantom tools, no persona bleed, user system prompt honored.`,
+        ),
+      );
+    } else if (pi.verdict === 'harness_expected') {
+      reasons.push(pi.summary);
+    }
   }
 
   // 5. Anti-Degradation Intelligence Sanity Battery

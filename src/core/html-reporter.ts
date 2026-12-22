@@ -125,6 +125,7 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
   a { color: var(--accent); text-decoration: none; }
   a:hover { text-decoration: underline; }
   .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .nowrap { white-space: nowrap; word-break: keep-all; }
   .right { text-align: right; }
   .center { text-align: center; }
   .muted { color: var(--muted); }
@@ -162,18 +163,20 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
   .brand-sub { font-size: 11px; color: var(--muted); }
   .nav-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .btn {
-    display: inline-flex; align-items: center; gap: 6px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
     padding: 6px 12px; border-radius: 8px;
     border: 1px solid var(--border);
     background: var(--surface);
     color: var(--fg-2);
-    font-size: 12px; font-weight: 500; cursor: pointer;
+    font-size: 12px; font-weight: 500; line-height: 1.25;
+    white-space: nowrap; word-break: keep-all; flex-shrink: 0;
+    cursor: pointer;
     transition: background .15s, border-color .15s, color .15s;
   }
   .btn:hover { background: var(--surface-hover); border-color: var(--border-strong); color: var(--fg); text-decoration: none; }
-  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .btn-primary:hover { filter: brightness(1.08); color: #fff; }
-  .btn-sm { padding: 4px 9px; font-size: 11px; border-radius: 6px; }
+  .btn-sm { padding: 5px 10px; font-size: 11.5px; border-radius: 7px; }
 
   .container { max-width: 1360px; margin: 0 auto; padding: 24px 24px 96px; }
   .section { margin-bottom: 28px; }
@@ -233,8 +236,11 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
   .pill-muted { background: var(--muted-soft); color: var(--muted); }
 
   .grade-badge {
-    display: inline-flex; align-items: center; gap: 6px;
-    padding: 4px 10px; border-radius: 8px; font-weight: 700; font-family: var(--mono);
+    display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    padding: 4px 10px; border-radius: 8px;
+    font-size: 12.5px; font-weight: 700; line-height: 1.25;
+    font-family: var(--mono);
+    white-space: nowrap; word-break: keep-all; flex-shrink: 0;
   }
   .grade-A { background: var(--ok-soft); color: var(--ok); border: 1px solid color-mix(in srgb, var(--ok) 30%, transparent); }
   .grade-B { background: var(--accent-soft); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
@@ -251,6 +257,59 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
   .callout-warn { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 35%, transparent); color: var(--fg); }
   .callout-fail { background: var(--fail-soft); border-color: color-mix(in srgb, var(--fail) 35%, transparent); color: var(--fg); }
   .callout-ok { background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 35%, transparent); color: var(--fg); }
+
+  /* AI Diagnostic Summary */
+  .diag-box {
+    margin-top: 14px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .diag-head {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .diag-summary-text {
+    font-size: 13.5px; line-height: 1.65; color: var(--fg); margin: 0;
+  }
+  .diag-highlights {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px;
+  }
+  .diag-highlight-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 9px; padding: 10px 12px;
+  }
+  .diag-issue-list { display: flex; flex-direction: column; gap: 10px; }
+  .diag-issue {
+    background: var(--surface); border: 1px solid var(--border); border-left-width: 4px;
+    border-radius: 9px; padding: 12px 14px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .diag-issue.sev-critical { border-left-color: var(--fail); }
+  .diag-issue.sev-high { border-left-color: #f97316; }
+  .diag-issue.sev-medium { border-left-color: var(--warn); }
+  .diag-issue.sev-low { border-left-color: var(--accent); }
+  .diag-issue.sev-info { border-left-color: var(--muted); }
+  .diag-issue-top {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .diag-issue-title { font-weight: 700; font-size: 13px; color: var(--fg); }
+  .diag-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 2px;
+  }
+  .diag-field {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 7px; padding: 7px 10px; font-size: 12px;
+  }
+  .diag-field-lbl { font-size: 10.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; margin-bottom: 2px; }
+  .diag-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; }
+  .diag-tag {
+    font-family: var(--mono); font-size: 10.5px; padding: 1px 6px; border-radius: 5px;
+    background: var(--muted-soft); color: var(--fg-2);
+  }
+  .diag-recs {
+    margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--fg-2); line-height: 1.65;
+  }
 
   /* Controls & Filters */
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
@@ -283,7 +342,8 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
 
   /* Protocol miniature pills inside summary table */
   .proto-dots { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-  .pdot { font-size: 10px; font-family: var(--mono); padding: 1px 5px; border-radius: 4px; font-weight: 600; }
+  .pdot { font-size: 10px; font-family: var(--mono); padding: 1px 5px; border-radius: 4px; font-weight: 600; white-space: nowrap; }
+  .jump-col { white-space: nowrap; width: 1%; }
 
   /* Model Detail Card */
   .model-card {
@@ -682,6 +742,29 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
     break-inside: avoid;
     page-break-inside: avoid;
   }
+  html[data-print-mode="1"] .diag-box {
+    padding: 10px 12px !important;
+    gap: 8px !important;
+    margin-top: 10px !important;
+    border-radius: 7px !important;
+    border: 1px solid #cbd5e1 !important;
+    background: #f8fafd !important;
+  }
+  html[data-print-mode="1"] .diag-summary-text { font-size: 8.6pt !important; line-height: 1.5 !important; }
+  html[data-print-mode="1"] .diag-highlights { grid-template-columns: repeat(2, 1fr) !important; gap: 7px !important; }
+  html[data-print-mode="1"] .diag-highlight-card,
+  html[data-print-mode="1"] .diag-issue {
+    padding: 8px 10px !important;
+    border-radius: 6px !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  html[data-print-mode="1"] .diag-issue-title { font-size: 8.6pt !important; }
+  html[data-print-mode="1"] .diag-grid { grid-template-columns: repeat(3, 1fr) !important; gap: 6px !important; }
+  html[data-print-mode="1"] .diag-field { padding: 5px 7px !important; font-size: 7.5pt !important; }
+  html[data-print-mode="1"] .diag-field-lbl { font-size: 6.8pt !important; }
+  html[data-print-mode="1"] .diag-tag { font-size: 6.8pt !important; }
+  html[data-print-mode="1"] .diag-recs { font-size: 7.8pt !important; line-height: 1.45 !important; }
   html[data-print-mode="1"] #detailed-reports > .section-head {
     display: none !important;
   }
@@ -781,6 +864,41 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       unpriced: '部分模型未定价',
       jumpLocate: '定位 ↓',
       allClear: '所有已测模型未发现高危真实性异常、严重协议故障或明显稳定性问题。',
+      diagTitle: 'AI 问题诊断概要与根因分析',
+      diagSrcAgent: '当前 Agent 深度分析',
+      diagSrcModel: '被测模型自分析',
+      diagSrcRule: '规则聚类兜底',
+      diagRootCause: '根因分析',
+      diagImpact: '业务影响',
+      diagRec: '改进建议',
+      diagAffected: '涉及项',
+      diagKeyRecs: '优先行动建议',
+      diagRecProto: '推荐协议',
+      diagNoIssues: '本次检测未发现需处理的异常、失败或高风险告警，各维度表现健康。',
+      diagRisk: { low: '低风险', medium: '中等风险', high: '较高风险', critical: '高危风险' },
+      diagSeverity: { critical: '严重', high: '高危', medium: '中等', low: '轻微', info: '提示' },
+      diagReadiness: { production_ready: '生产可用', usable_with_caveats: '谨慎使用', not_recommended: '不建议生产' },
+      piTitle: 'Layer 3B · 远端额外提示词注入取证',
+      piBareTokens: '裸请求输入 Token',
+      piEstInjected: '估算注入开销',
+      piCacheLeak: '极短请求缓存侧信道',
+      piSysDiff: 'System Prompt 差值',
+      piPhantomTools: '幽灵工具声明 (0 tools 发送)',
+      piPersonaBleed: '第三方人设 / 壳层泄露',
+      piExtraSummary: '模型自报额外指令摘要',
+      piBadgeConfirmed: '🚨 确认提示词注入',
+      piBadgeSuspected: '⚠️ 疑似提示词注入',
+      piSysHonored: '正常生效',
+      piSysDropped: '疑似覆盖/丢弃',
+      piSysUntested: '未测',
+      piVerdicts: {
+        clean: '未检出注入 (CLEAN)',
+        suspected: '疑似隐式注入 (SUSPECTED)',
+        confirmed: '🚨 确认存在提示词注入',
+        harness_expected: '本地 Harness 固有提示词',
+        inconclusive: '证据不足',
+        not_run: '未运行',
+      },
       summaryTitle: '模型汇总对比表',
       modelsUnit: '模型',
       summaryHint: '点击任意行或「查看详情 ↓」可平滑跳转至下方对应模型的深度审计面板；点击表头可排序。',
@@ -1074,6 +1192,41 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       unpriced: 'Unpriced model(s)',
       jumpLocate: 'Inspect ↓',
       allClear: 'No critical authenticity anomalies, major protocol failures, or severe stability issues were detected.',
+      diagTitle: 'AI Diagnostic Overview & Root-Cause Analysis',
+      diagSrcAgent: 'Agent Analysis (Skill)',
+      diagSrcModel: 'Audited Model Self-Analysis',
+      diagSrcRule: 'Rule-Based Fallback',
+      diagRootCause: 'Root Cause',
+      diagImpact: 'Impact',
+      diagRec: 'Recommendation',
+      diagAffected: 'Affected',
+      diagKeyRecs: 'Priority Recommendations',
+      diagRecProto: 'Recommended Protocol',
+      diagNoIssues: 'No actionable failures, warnings, or risk anomalies were detected across audited dimensions.',
+      diagRisk: { low: 'LOW RISK', medium: 'MEDIUM RISK', high: 'HIGH RISK', critical: 'CRITICAL RISK' },
+      diagSeverity: { critical: 'CRITICAL', high: 'HIGH', medium: 'MEDIUM', low: 'LOW', info: 'INFO' },
+      diagReadiness: { production_ready: 'Production Ready', usable_with_caveats: 'Usable w/ Caveats', not_recommended: 'Not Recommended' },
+      piTitle: 'Layer 3B · Remote Extra Prompt Injection Forensics',
+      piBareTokens: 'Bare Input Tokens',
+      piEstInjected: 'Est. Injected Overhead',
+      piCacheLeak: 'Tiny-Prompt Cache Side-Channel',
+      piSysDiff: 'System Prompt Diff',
+      piPhantomTools: 'Phantom Tools (0 Sent)',
+      piPersonaBleed: 'Persona / Wrapper Bleed',
+      piExtraSummary: 'Model-Reported Extra Instructions',
+      piBadgeConfirmed: '🚨 Prompt Injected',
+      piBadgeSuspected: '⚠️ Suspected Injection',
+      piSysHonored: 'Honored',
+      piSysDropped: 'Overridden/Dropped',
+      piSysUntested: 'Untested',
+      piVerdicts: {
+        clean: 'Clean (No Injection)',
+        suspected: 'Suspected Injection',
+        confirmed: '🚨 Confirmed Prompt Injection',
+        harness_expected: 'Local Harness (Expected)',
+        inconclusive: 'Inconclusive',
+        not_run: 'Not Run',
+      },
       summaryTitle: 'Multi-Model Comparison Summary',
       modelsUnit: 'Models',
       summaryHint: 'Click any row or "Details ↓" to jump smoothly to that model card; click headers to sort.',
@@ -1530,6 +1683,13 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       if (m.authenticity && (m.authenticity.overallVerdict === 'likely_spoofed' || m.authenticity.overallVerdict === 'suspected_mismatch')) {
         callouts.push({ level: 'fail', model: m.model, text: '[' + m.model + '] ' + m.authenticity.summary });
       }
+      if (m.authenticity?.promptInjection && (m.authenticity.promptInjection.verdict === 'confirmed' || m.authenticity.promptInjection.verdict === 'suspected')) {
+        callouts.push({
+          level: m.authenticity.promptInjection.verdict === 'confirmed' ? 'fail' : 'warn',
+          model: m.model,
+          text: '[' + m.model + '] ' + m.authenticity.promptInjection.summary,
+        });
+      }
       if (m.stability?.warnings?.length) {
         for (const w of m.stability.warnings) {
           callouts.push({ level: m.stability.verdict === 'unstable' ? 'fail' : 'warn', model: m.model, text: '[' + m.model + '] ' + w });
@@ -1591,6 +1751,123 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
         '</div>'
       : '';
 
+    const renderDiagnosisHtml = () => {
+      const d = report.diagnosis;
+      if (!d) {
+        return callouts.length > 0
+          ? '<div class="callout-list">' +
+              callouts.slice(0, PRINT_MODE ? 12 : 8).map((c) =>
+                '<div class="callout callout-' + c.level + '">' +
+                  '<span>' + (c.level === 'fail' ? '🚨' : '⚠️') + '</span>' +
+                  '<div style="flex:1">' + esc(c.text) + '</div>' +
+                  '<a class="btn btn-sm no-print" href="#' + slugify(c.model) + '" data-jump="' + slugify(c.model) + '">' + esc(t.jumpLocate) + '</a>' +
+                '</div>'
+              ).join('') +
+            '</div>'
+          : '<div class="callout callout-ok"><span>✅</span><div>' + esc(t.allClear) + '</div></div>';
+      }
+
+      const srcLabel =
+        d.source === 'agent'
+          ? '🤖 ' + t.diagSrcAgent + ' (' + d.analyzerModel + ')'
+          : d.source === 'audited_model'
+            ? '🧠 ' + t.diagSrcModel + ' (' + d.analyzerModel + ')'
+            : '⚙️ ' + t.diagSrcRule;
+      const srcPillCls = d.source === 'agent' ? 'pill-purple' : d.source === 'audited_model' ? 'pill-cyan' : 'pill-muted';
+      const riskPillCls =
+        d.overallRisk === 'critical' || d.overallRisk === 'high'
+          ? 'pill-fail'
+          : d.overallRisk === 'medium'
+            ? 'pill-warn'
+            : 'pill-ok';
+      const sevPillCls = {
+        critical: 'pill-fail',
+        high: 'pill-fail',
+        medium: 'pill-warn',
+        low: 'pill-accent',
+        info: 'pill-muted',
+      };
+      const readinessPillCls = {
+        production_ready: 'pill-ok',
+        usable_with_caveats: 'pill-warn',
+        not_recommended: 'pill-fail',
+      };
+
+      const highlightsHtml = (d.modelHighlights || []).length > 0
+        ? '<div class="diag-highlights">' +
+            d.modelHighlights.map((h) =>
+              '<div class="diag-highlight-card">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">' +
+                  '<span class="mono small" style="font-weight:700">' + esc(h.model) + '</span>' +
+                  '<span class="pill ' + (readinessPillCls[h.readiness] || 'pill-muted') + '">' + esc(t.diagReadiness[h.readiness] || h.readiness) + '</span>' +
+                '</div>' +
+                (h.recommendedProtocol ? '<div class="xs muted mono" style="margin-top:3px">' + esc(t.diagRecProto) + ': <strong>' + esc(h.recommendedProtocol) + '</strong></div>' : '') +
+                '<div class="xs" style="color:var(--fg-2);margin-top:4px;line-height:1.5">' + esc(h.summary) + '</div>' +
+              '</div>'
+            ).join('') +
+          '</div>'
+        : '';
+
+      const issuesHtml = (d.issues || []).length > 0
+        ? '<div class="diag-issue-list">' +
+            d.issues.map((iss) => {
+              const canJump = iss.model && iss.model !== 'global' && iss.model !== 'all' && models.some((m) => m.model === iss.model);
+              return (
+                '<div class="diag-issue sev-' + esc(iss.severity) + '">' +
+                  '<div class="diag-issue-top">' +
+                    '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+                      '<span class="pill ' + (sevPillCls[iss.severity] || 'pill-muted') + '">' + esc(t.diagSeverity[iss.severity] || iss.severity.toUpperCase()) + '</span>' +
+                      '<span class="pill pill-muted mono">' + esc(iss.category) + '</span>' +
+                      '<span class="pill pill-accent mono">' + esc(iss.model) + '</span>' +
+                      '<span class="diag-issue-title">' + esc(iss.title) + '</span>' +
+                    '</div>' +
+                    (canJump
+                      ? '<a class="btn btn-sm no-print" href="#' + slugify(iss.model) + '" data-jump="' + slugify(iss.model) + '">' + esc(t.jumpLocate) + '</a>'
+                      : '') +
+                  '</div>' +
+                  '<div class="diag-grid">' +
+                    '<div class="diag-field"><div class="diag-field-lbl">' + esc(t.diagRootCause) + '</div><div>' + esc(iss.rootCause) + '</div></div>' +
+                    '<div class="diag-field"><div class="diag-field-lbl">' + esc(t.diagImpact) + '</div><div>' + esc(iss.impact) + '</div></div>' +
+                    '<div class="diag-field"><div class="diag-field-lbl">' + esc(t.diagRec) + '</div><div>' + esc(iss.recommendation) + '</div></div>' +
+                  '</div>' +
+                  ((iss.affectedItems || []).length > 0
+                    ? '<div class="diag-tags"><span class="xs muted" style="margin-right:4px">' + esc(t.diagAffected) + ':</span>' +
+                        iss.affectedItems.slice(0, 16).map((a) => '<span class="diag-tag">' + esc(a) + '</span>').join('') +
+                        (iss.affectedItems.length > 16 ? '<span class="diag-tag">+' + (iss.affectedItems.length - 16) + '</span>' : '') +
+                      '</div>'
+                    : '') +
+                '</div>'
+              );
+            }).join('') +
+          '</div>'
+        : '<div class="callout callout-ok" style="margin:0"><span>✅</span><div>' + esc(t.diagNoIssues) + '</div></div>';
+
+      const keyRecsHtml = (d.keyRecommendations || []).length > 0
+        ? '<div style="border-top:1px solid var(--border);padding-top:10px">' +
+            '<div class="xs muted" style="font-weight:700;margin-bottom:5px;text-transform:uppercase">' + esc(t.diagKeyRecs) + '</div>' +
+            '<ol class="diag-recs">' + d.keyRecommendations.map((r) => '<li>' + esc(r) + '</li>').join('') + '</ol>' +
+          '</div>'
+        : '';
+
+      return (
+        '<div class="diag-box">' +
+          '<div class="diag-head">' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+              '<strong style="font-size:14.5px">🩺 ' + esc(t.diagTitle) + '</strong>' +
+              '<span class="pill ' + riskPillCls + '">' + esc(t.diagRisk[d.overallRisk] || d.overallRisk.toUpperCase()) + '</span>' +
+              '<span class="pill ' + srcPillCls + ' mono">' + esc(srcLabel) + '</span>' +
+            '</div>' +
+            '<span class="xs muted mono">' + (d.issues || []).length + ' ' + esc(LANG === 'zh' ? '项分析条目' : 'analyzed item(s)') + '</span>' +
+          '</div>' +
+          '<p class="diag-summary-text">' + esc(d.executiveSummary) + '</p>' +
+          (d.fallbackReason ? '<div class="xs muted">ℹ️ ' + esc(d.fallbackReason) + '</div>' : '') +
+          highlightsHtml +
+          issuesHtml +
+          keyRecsHtml +
+        '</div>'
+      );
+    };
+
     return (
       '<section class="section" id="top-summary">' +
         renderPrintMasthead() +
@@ -1645,17 +1922,7 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
               '<div class="kpi-sub mono" style="color:var(--ok)">' + esc(totalCostStr) + '</div>' +
             '</div>' +
           '</div>' +
-          (callouts.length > 0
-            ? '<div class="callout-list">' +
-                callouts.slice(0, PRINT_MODE ? 12 : 8).map((c) =>
-                  '<div class="callout callout-' + c.level + '">' +
-                    '<span>' + (c.level === 'fail' ? '🚨' : '⚠️') + '</span>' +
-                    '<div style="flex:1">' + esc(c.text) + '</div>' +
-                    '<a class="btn btn-sm no-print" href="#' + slugify(c.model) + '" data-jump="' + slugify(c.model) + '">' + esc(t.jumpLocate) + '</a>' +
-                  '</div>'
-                ).join('') +
-              '</div>'
-            : '<div class="callout callout-ok"><span>✅</span><div>' + esc(t.allClear) + '</div></div>') +
+          renderDiagnosisHtml() +
         '</div>' +
       '</section>'
     );
@@ -1692,9 +1959,10 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       }
       if (filterMode === 'issues') {
         const badAuth = m.authenticity && (m.authenticity.overallVerdict === 'suspected_mismatch' || m.authenticity.overallVerdict === 'likely_spoofed');
+        const badPi = m.authenticity?.promptInjection && (m.authenticity.promptInjection.verdict === 'confirmed' || m.authenticity.promptInjection.verdict === 'suspected');
         const badProto = (m.protocolSummary?.failed ?? 0) > 0;
         const badStab = m.stability && (m.stability.verdict === 'degraded' || m.stability.verdict === 'unstable');
-        return Boolean(badAuth || badProto || badStab);
+        return Boolean(badAuth || badPi || badProto || badStab);
       }
       if (filterMode === 'stable') {
         return Boolean(m.stability && (m.stability.verdict === 'rock_solid' || m.stability.verdict === 'stable'));
@@ -1765,6 +2033,11 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
           '</td>' +
           '<td>' +
             '<span class="pill ' + vCls + '">' + esc(vLabel) + '</span>' +
+            (auth?.promptInjection?.verdict === 'confirmed'
+              ? ' <span class="pill pill-fail" style="margin-top:3px">' + esc(t.piBadgeConfirmed) + '</span>'
+              : auth?.promptInjection?.verdict === 'suspected'
+                ? ' <span class="pill pill-warn" style="margin-top:3px">' + esc(t.piBadgeSuspected) + '</span>'
+                : '') +
             '<div class="xs muted mono" style="margin-top:4px">' + esc([fpLine, degLine].filter(Boolean).join(' · ')) + '</div>' +
           '</td>' +
           '<td>' +
@@ -1794,7 +2067,7 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
             '<div style="font-weight:600">' + fmtNum(m.usage?.totalTokens ?? 0) + ' tok</div>' +
             '<div class="xs" style="color:var(--ok)">' + (m.usage?.estimatedCost?.priced ? '$' + m.usage.estimatedCost.totalCostUsd.toFixed(5) : '-') + '</div>' +
           '</td>' +
-          '<td class="right jump-col">' +
+          '<td class="right jump-col nowrap">' +
             '<a class="btn btn-sm btn-primary" href="#' + slug + '" data-jump="' + slug + '">' + esc(t.viewDetails) + '</a>' +
           '</td>' +
         '</tr>'
@@ -2169,8 +2442,72 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
 
     const mt = auth.modelTraceOpenSet;
     const tok = auth.tokenizer;
+    const pi = auth.promptInjection;
     const fo = auth.forensics;
     const deg = auth.antiDegradation;
+
+    const piVerdictCls = {
+      clean: 'pill-ok',
+      suspected: 'pill-warn',
+      confirmed: 'pill-fail',
+      harness_expected: 'pill-purple',
+      inconclusive: 'pill-muted',
+      not_run: 'pill-muted',
+    };
+    const piSectionHtml = pi
+      ? '<div class="subcard stack">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
+            '<strong>' + esc(t.piTitle) + '</strong>' +
+            '<span class="pill ' + (piVerdictCls[pi.verdict] || 'pill-muted') + '">' +
+              esc(t.piVerdicts[pi.verdict] || pi.verdict) +
+              (pi.confidencePct > 0 && pi.verdict !== 'harness_expected' ? ' · ' + pi.confidencePct + '%' : '') +
+            '</span>' +
+          '</div>' +
+          '<div class="xs" style="color:var(--fg-2)">' + esc(pi.summary) + '</div>' +
+          '<div class="grid-4">' +
+            '<div class="subcard">' +
+              '<div class="xs muted">' + esc(t.piBareTokens) + '</div>' +
+              '<div class="mono" style="font-size:15px;font-weight:700;margin-top:2px">' + esc((pi.bareInputTokens || []).join(' / ') || '-') + ' tok</div>' +
+              '<div class="xs muted mono">' + esc(t.piEstInjected) + ': ' + (pi.estimatedInjectedTokens !== null && pi.estimatedInjectedTokens !== undefined ? '~' + pi.estimatedInjectedTokens + ' tok' : '-') + '</div>' +
+            '</div>' +
+            '<div class="subcard">' +
+              '<div class="xs muted">' + esc(t.piCacheLeak) + '</div>' +
+              '<div class="mono" style="font-size:15px;font-weight:700;margin-top:2px;color:' + ((pi.unexpectedCacheReadTokens || 0) >= 256 ? 'var(--fail)' : 'var(--ok)') + '">' + fmtNum(pi.unexpectedCacheReadTokens || 0) + ' tok</div>' +
+              '<div class="xs muted mono">' + (pi.dynamicBaselineDrift ? esc(t.tokDrift) : esc(t.tokStable)) + '</div>' +
+            '</div>' +
+            '<div class="subcard">' +
+              '<div class="xs muted">' + esc(t.piSysDiff) + '</div>' +
+              '<div class="mono" style="font-size:14px;font-weight:700;margin-top:2px;color:' + (pi.userSystemPromptBehavior === 'overridden_or_dropped' ? 'var(--fail)' : pi.userSystemPromptBehavior === 'honored' ? 'var(--ok)' : 'var(--muted)') + '">' +
+                esc(pi.userSystemPromptBehavior === 'honored' ? t.piSysHonored : pi.userSystemPromptBehavior === 'overridden_or_dropped' ? t.piSysDropped : t.piSysUntested) +
+              '</div>' +
+              '<div class="xs muted mono">' + (pi.systemPromptDeltaTokens !== null && pi.systemPromptDeltaTokens !== undefined ? 'Δ ' + (pi.systemPromptDeltaTokens >= 0 ? '+' : '') + pi.systemPromptDeltaTokens + ' tok' : '-') + '</div>' +
+            '</div>' +
+            '<div class="subcard">' +
+              '<div class="xs muted">' + esc(t.piPhantomTools) + '</div>' +
+              '<div class="mono" style="font-size:15px;font-weight:700;margin-top:2px;color:' + ((pi.phantomToolsDetected || []).length > 0 || (pi.personaBleedSignals || []).length > 0 ? 'var(--fail)' : 'var(--ok)') + '">' +
+                (pi.phantomToolsDetected || []).length + ' / ' + (pi.personaBleedSignals || []).length +
+              '</div>' +
+              '<div class="xs muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+                esc([...(pi.phantomToolsDetected || []), ...(pi.personaBleedSignals || [])].slice(0, 4).join(', ') || '-') +
+              '</div>' +
+            '</div>' +
+          '</div>' +
+          (pi.reportedExtraInstructionSummary
+            ? '<div class="xs" style="color:var(--warn)"><strong>' + esc(t.piExtraSummary) + ':</strong> ' + esc(pi.reportedExtraInstructionSummary) + '</div>'
+            : '') +
+          ((pi.checks || []).length > 0
+            ? '<div class="table-wrap"><table><thead><tr><th>' + esc(t.colProbe) + '</th><th>' + esc(t.colStatus) + '</th><th>' + esc(t.colDiag) + '</th></tr></thead><tbody>' +
+                pi.checks.map((ck) =>
+                  '<tr>' +
+                    '<td style="font-weight:600">' + esc(ck.name) + '</td>' +
+                    '<td><span class="pill ' + (PROBE_PILL[ck.status] || 'pill-muted') + '">' + esc(ck.status.toUpperCase()) + '</span></td>' +
+                    '<td class="xs">' + esc(ck.detail) + (ck.evidence ? ' <span class="muted mono">(' + esc(ck.evidence) + ')</span>' : '') + '</td>' +
+                  '</tr>'
+                ).join('') +
+              '</tbody></table></div>'
+            : '') +
+        '</div>'
+      : '';
 
     const degRows = (deg?.tasks || []).map((task, ti) => {
       const tid = 'deg-' + modelIdx + '-' + ti;
@@ -2263,6 +2600,8 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
             '</div>' +
           '</div>' +
         '</div>' +
+
+        piSectionHtml +
 
         (deg
           ? '<div class="subcard">' +
