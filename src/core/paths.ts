@@ -50,7 +50,7 @@ export function formatTimestampSlug(date = new Date()): string {
  */
 export function resolveReportOutputPath(
   rawOption: string | boolean,
-  ext: 'html' | 'md' | 'json',
+  ext: 'html' | 'md' | 'json' | 'pdf',
   options: { prefix?: string; outDir?: string; cwd?: string; now?: Date } = {},
 ): string {
   const cwd = options.cwd ?? process.cwd();
@@ -71,4 +71,14 @@ export function resolveReportOutputPath(
   }
 
   return path.join(baseDir, trimmed);
+}
+
+/**
+ * Derives a sibling `.pdf` path from a given HTML report path (e.g. `foo.html` -> `foo.pdf`).
+ */
+export function siblingPdfPath(htmlPath: string): string {
+  if (/\.html?$/i.test(htmlPath)) {
+    return htmlPath.replace(/\.html?$/i, '.pdf');
+  }
+  return `${htmlPath}.pdf`;
 }

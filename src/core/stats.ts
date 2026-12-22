@@ -6,6 +6,7 @@ import type {
   TokenReconciliationSample,
   UsageAccountingSummary,
 } from './types.js';
+import { pickText, type ReportLocale } from './locale.js';
 import { estimateCost } from './pricing.js';
 
 export function computeDistribution(rawValues: number[]): DistributionStats {
@@ -97,7 +98,11 @@ export interface UsageLedgerEntry {
   usage?: NormalizedUsage;
 }
 
-export function summarizeUsageLedger(entries: UsageLedgerEntry[], pricingModelHint?: string): UsageAccountingSummary {
+export function summarizeUsageLedger(
+  entries: UsageLedgerEntry[],
+  pricingModelHint?: string,
+  locale: ReportLocale = 'zh',
+): UsageAccountingSummary {
   let totalRequests = 0;
   let successfulRequests = 0;
   let failedRequests = 0;
@@ -248,27 +253,57 @@ export function summarizeUsageLedger(entries: UsageLedgerEntry[], pricingModelHi
 
   if (pureTextInputRatio !== null && pureTextInputRatio > 1.38) {
     billingWarnings.push(
-      `⚠️ 纯文本输入 Token 上报偏高：模型上报均值是本地自计的 ${pureTextInputRatio}x（+${pureTextInputDiffPct}%），疑似存在隐藏系统提示词开销或输入虚标。`,
+      pickText(
+        locale,
+        `⚠️ 纯文本输入 Token 上报偏高：模型上报均值是本地自计的 ${pureTextInputRatio}x（+${pureTextInputDiffPct}%），疑似存在隐藏系统提示词开销或输入虚标。`,
+        `⚠️ Pure-text input token reporting appears high: reported average is ${pureTextInputRatio}x (+${pureTextInputDiffPct}%) of local estimate (possible hidden system prompt overhead or input inflation).`,
+      ),
     );
   } else if (pureTextInputRatio !== null && pureTextInputRatio < 0.65) {
     billingWarnings.push(
-      `⚠️ 纯文本输入 Token 上报偏低 (${pureTextInputRatio}x)：疑似服务端截断输入或计费口径异常。`,
+      pickText(
+        locale,
+        `⚠️ 纯文本输入 Token 上报偏低 (${pureTextInputRatio}x)：疑似服务端截断输入或计费口径异常。`,
+        `⚠️ Pure-text input token reporting is unusually low (${pureTextInputRatio}x): possible server-side truncation or anomalous metering.`,
+      ),
     );
   }
 
   if (pureTextOutputRatio !== null && pureTextOutputRatio > 1.4) {
     billingWarnings.push(
-      `⚠️ 纯文本输出 Token 上报偏高：上报可见输出是本地自计的 ${pureTextOutputRatio}x（+${pureTextOutputDiffPct}%），疑似包含未单列的隐藏推理 Token 或输出虚标。`,
+      pickText(
+        locale,
+        `⚠️ 纯文本输出 Token 上报偏高：上报可见输出是本地自计的 ${pureTextOutputRatio}x（+${pureTextOutputDiffPct}%），疑似包含未单列的隐藏推理 Token 或输出虚标。`,
+        `⚠️ Pure-text output token reporting appears high: reported visible output is ${pureTextOutputRatio}x (+${pureTextOutputDiffPct}%) of local estimate (possible unseparated reasoning tokens or output inflation).`,
+      ),
     );
   } else if (pureTextOutputRatio !== null && pureTextOutputRatio < 0.65) {
-    billingWarnings.push(`⚠️ 纯文本输出 Token 上报偏低 (${pureTextOutputRatio}x)，可能存在统计遗漏。`);
+    billingWarnings.push(
+      pickText(
+        locale,
+        `⚠️ 纯文本输出 Token 上报偏低 (${pureTextOutputRatio}x)，可能存在统计遗漏。`,
+        `⚠️ Pure-text output token reporting is unusually low (${pureTextOutputRatio}x), indicating possible under-counting.`,
+      ),
+    );
   }
 
   if (arithmeticMismatchCount > 0) {
-    billingWarnings.push(`发现 ${arithmeticMismatchCount} 次响应的 total_tokens 与 input_tokens + output_tokens 不一致。`);
+    billingWarnings.push(
+      pickText(
+        locale,
+        `发现 ${arithmeticMismatchCount} 次响应的 total_tokens 与 input_tokens + output_tokens 不一致。`,
+        `Detected ${arithmeticMismatchCount} response(s) where total_tokens != input_tokens + output_tokens.`,
+      ),
+    );
   }
   if (successfulRequests >= 3 && usageReportingCoveragePct < 80) {
-    billingWarnings.push(`Usage 字段上报覆盖率偏低 (${usageReportingCoveragePct}%)，部分接口未返回用量。`);
+    billingWarnings.push(
+      pickText(
+        locale,
+        `Usage 字段上报覆盖率偏低 (${usageReportingCoveragePct}%)，部分接口未返回用量。`,
+        `Usage reporting coverage is low (${usageReportingCoveragePct}%): some requests omitted usage telemetry.`,
+      ),
+    );
   }
 
   let verdict: BillingAuditSummary['verdict'] = 'insufficient_data';

@@ -145,5 +145,7 @@ export function endpointForFormat(
       return endpoints.anthropicMessages;
     case 'gemini':
       return endpoints.geminiGenerate(model, stream);
+    case 'harness':
+      return endpoints.rootUrl;
   }
 }

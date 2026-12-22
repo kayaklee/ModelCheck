@@ -1,18 +1,24 @@
 import type {
   ApiFormat,
+  HarnessName,
   NormalizedUsage,
   StabilityProbeRecord,
   StabilityReport,
   StabilityVerdict,
 } from '../types.js';
 import { executeInstrumentedRequest } from '../http-client.js';
+import { executeHarnessPrompt } from '../harness/runner.js';
+import { pickText, type ReportLocale } from '../locale.js';
 import { endpointForFormat, resolveEndpoints } from '../url-resolver.js';
 import { computeDistribution, round2 } from '../stats.js';
 import { modelsMatchLoosely } from '../fingerprint/expected-model.js';
 
 export interface RunStabilityAuditOptions {
-  baseUrl: string;
-  apiKey: string;
+  baseUrl?: string;
+  apiKey?: string;
+  harness?: HarnessName;
+  harnessBinaryPath?: string;
+  locale?: ReportLocale;
   model: string;
   format: ApiFormat;
   /** Number of sequential baseline streaming probes (default 4). */
@@ -118,19 +124,23 @@ export async function runStabilityAudit(opts: RunStabilityAuditOptions): Promise
   report: StabilityReport;
   usages: { success: boolean; usage?: NormalizedUsage }[];
 }> {
+  const locale: ReportLocale = opts.locale ?? 'zh';
   const sequentialCount = Math.max(0, Math.min(opts.sequentialCount ?? 4, 50));
   const burstWaves = Math.max(0, Math.min(opts.burstWaves ?? 2, 20));
   const concurrency = Math.max(1, Math.min(opts.concurrency ?? 3, 20));
   const intervalMs = Math.max(0, Math.min(opts.intervalMs ?? 250, 10_000));
   const totalPlanned = sequentialCount + burstWaves * concurrency;
 
-  const endpoints = resolveEndpoints(opts.baseUrl);
-  const url = endpointForFormat(endpoints, opts.format, opts.model, true);
+  const isHarness = Boolean(opts.harness);
+  const endpoints = !isHarness && opts.baseUrl ? resolveEndpoints(opts.baseUrl) : undefined;
+  const url = endpoints ? endpointForFormat(endpoints, opts.format, opts.model, true) : '';
 
   const authHeaders: Record<string, string> = { ...(opts.extraHeaders ?? {}) };
-  if (opts.format === 'anthropic') authHeaders['x-api-key'] = opts.apiKey;
-  else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
-  else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
+  if (!isHarness && opts.apiKey) {
+    if (opts.format === 'anthropic') authHeaders['x-api-key'] = opts.apiKey;
+    else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
+    else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
+  }
 
   const probes: StabilityProbeRecord[] = [];
   const usages: { success: boolean; usage?: NormalizedUsage }[] = [];
@@ -142,17 +152,30 @@ export async function runStabilityAudit(opts: RunStabilityAuditOptions): Promise
     wave: number,
     slot: number,
   ): Promise<StabilityProbeRecord> => {
-    const { headers, body } = buildStabilityStreamPayload(opts.format, opts.model, probeIdx);
-    const res = await executeInstrumentedRequest({
-      method: 'POST',
-      url,
-      format: opts.format,
-      headers: { ...authHeaders, ...headers },
-      body,
-      apiKeyToRedact: opts.apiKey,
-      timeoutMs: opts.timeoutMs ?? 60_000,
-      signal: opts.signal,
-    });
+    const topic = STABILITY_TOPICS[(probeIdx - 1) % STABILITY_TOPICS.length];
+    const prompt = `[Probe #${probeIdx}] In exactly 2 concise plain sentences, explain ${topic}.`;
+    const res = opts.harness
+      ? await executeHarnessPrompt({
+          harness: opts.harness,
+          binaryPath: opts.harnessBinaryPath,
+          model: opts.model,
+          prompt,
+          timeoutMs: opts.timeoutMs ?? 60_000,
+          signal: opts.signal,
+        })
+      : await (() => {
+          const { headers, body } = buildStabilityStreamPayload(opts.format, opts.model, probeIdx);
+          return executeInstrumentedRequest({
+            method: 'POST',
+            url,
+            format: opts.format,
+            headers: { ...authHeaders, ...headers },
+            body,
+            apiKeyToRedact: opts.apiKey,
+            timeoutMs: opts.timeoutMs ?? 60_000,
+            signal: opts.signal,
+          });
+        })();
 
     const visibleLen = res.text.trim().length;
     const reasoningLen = res.reasoningText.trim().length;
@@ -322,48 +345,108 @@ export async function runStabilityAudit(opts: RunStabilityAuditOptions): Promise
     observedModels.length > 1 &&
     observedModels.some((m) => !modelsMatchLoosely(opts.model, m));
 
-  // Compute composite stability score (0..100) & human-readable Chinese diagnostics
+  // Compute composite stability score (0..100) & localized diagnostics
   const warnings: string[] = [];
   let score = availabilityPct;
 
   if (rateLimitCount > 0) {
-    warnings.push(`并发压测触发 ${rateLimitCount} 次 HTTP 429 限流（并发度 ${concurrency}）。`);
+    warnings.push(
+      pickText(
+        locale,
+        `并发压测触发 ${rateLimitCount} 次 HTTP 429 限流（并发度 ${concurrency}）。`,
+        `Concurrent stress test triggered ${rateLimitCount} HTTP 429 rate-limit error(s) (concurrency ${concurrency}).`,
+      ),
+    );
     score -= Math.min(20, rateLimitCount * 5);
   }
   if (serverErrorCount > 0) {
-    warnings.push(`出现 ${serverErrorCount} 次上游 5xx 服务错误。`);
+    warnings.push(
+      pickText(
+        locale,
+        `出现 ${serverErrorCount} 次上游 5xx 服务错误。`,
+        `Observed ${serverErrorCount} upstream 5xx server error(s).`,
+      ),
+    );
     score -= Math.min(25, serverErrorCount * 7);
   }
   if (timeoutCount > 0 || networkErrorCount > 0) {
-    warnings.push(`出现 ${timeoutCount} 次超时、${networkErrorCount} 次网络异常断开。`);
+    warnings.push(
+      pickText(
+        locale,
+        `出现 ${timeoutCount} 次超时、${networkErrorCount} 次网络异常断开。`,
+        `Observed ${timeoutCount} timeout(s) and ${networkErrorCount} network disconnect(s).`,
+      ),
+    );
     score -= Math.min(25, (timeoutCount + networkErrorCount) * 7);
   }
   if (incompleteStreamCount > 0 || emptyResponseCount > 0) {
-    warnings.push(`流式可靠性异常：${incompleteStreamCount} 次中途断流、${emptyResponseCount} 次空响应。`);
+    warnings.push(
+      pickText(
+        locale,
+        `流式可靠性异常：${incompleteStreamCount} 次中途断流、${emptyResponseCount} 次空响应。`,
+        `Streaming reliability issues: ${incompleteStreamCount} truncated stream(s) and ${emptyResponseCount} empty response(s).`,
+      ),
+    );
     score -= Math.min(20, (incompleteStreamCount + emptyResponseCount) * 6);
   }
   if (bufferedStreamCount > 0) {
-    warnings.push(`有 ${bufferedStreamCount}/${totalRequests} 次请求检测到代理缓冲/伪流式爆发。`);
+    warnings.push(
+      pickText(
+        locale,
+        `有 ${bufferedStreamCount}/${totalRequests} 次请求检测到代理缓冲/伪流式爆发。`,
+        `Detected proxy-buffered / fake SSE bursts in ${bufferedStreamCount}/${totalRequests} request(s).`,
+      ),
+    );
     score -= Math.min(10, bufferedStreamCount * 2);
   }
   if (ttftDegradationRatio !== null && ttftDegradationRatio >= 2.2) {
-    warnings.push(`并发 (${concurrency}x) 下首 Token 耗时退化达 ${ttftDegradationRatio}x（基线 P50 ${baselineTtftMs.p50}ms → 并发 P50 ${burstTtftMs.p50}ms）。`);
+    warnings.push(
+      pickText(
+        locale,
+        `并发 (${concurrency}x) 下首 Token 耗时退化达 ${ttftDegradationRatio}x（基线 P50 ${baselineTtftMs.p50}ms → 并发 P50 ${burstTtftMs.p50}ms）。`,
+        `TTFT degraded ${ttftDegradationRatio}x under ${concurrency}x concurrency (baseline P50 ${baselineTtftMs.p50}ms -> burst P50 ${burstTtftMs.p50}ms).`,
+      ),
+    );
     score -= ttftDegradationRatio >= 3.5 ? 12 : 6;
   }
   if (tpotDegradationRatio !== null && tpotDegradationRatio >= 2.0) {
-    warnings.push(`并发下平均单 Token 耗时退化达 ${tpotDegradationRatio}x（基线 ${baselineTpotMs.p50}ms → 并发 ${burstTpotMs.p50}ms）。`);
+    warnings.push(
+      pickText(
+        locale,
+        `并发下平均单 Token 耗时退化达 ${tpotDegradationRatio}x（基线 ${baselineTpotMs.p50}ms → 并发 ${burstTpotMs.p50}ms）。`,
+        `TPOT degraded ${tpotDegradationRatio}x under concurrency (baseline ${baselineTpotMs.p50}ms -> burst ${burstTpotMs.p50}ms).`,
+      ),
+    );
     score -= 6;
   }
   if (maxChunkStallMs !== null && maxChunkStallMs >= 4000) {
-    warnings.push(`流式输出中观测到最长 ${maxChunkStallMs}ms 的单次卡顿停顿。`);
+    warnings.push(
+      pickText(
+        locale,
+        `流式输出中观测到最长 ${maxChunkStallMs}ms 的单次卡顿停顿。`,
+        `Observed worst intra-stream pause of ${maxChunkStallMs}ms.`,
+      ),
+    );
     score -= maxChunkStallMs >= 8000 ? 10 : 5;
   }
   if (ttftJitterCvPct !== null && ttftJitterCvPct >= 55) {
-    warnings.push(`首 Token 延迟抖动较大（变异系数 CV=${ttftJitterCvPct}%）。`);
+    warnings.push(
+      pickText(
+        locale,
+        `首 Token 延迟抖动较大（变异系数 CV=${ttftJitterCvPct}%）。`,
+        `High TTFT latency jitter (CV=${ttftJitterCvPct}%).`,
+      ),
+    );
     score -= 5;
   }
   if (routingDriftDetected) {
-    warnings.push(`检测到疑似动态切流/路由漂移：响应回传了多个不同模型 ID (${observedModels.join(', ')})。`);
+    warnings.push(
+      pickText(
+        locale,
+        `检测到疑似动态切流/路由漂移：响应回传了多个不同模型 ID (${observedModels.join(', ')})。`,
+        `Suspected routing drift detected: responses echoed multiple distinct model IDs (${observedModels.join(', ')}).`,
+      ),
+    );
     score -= 20;
   }
 

@@ -14,14 +14,23 @@
 
 ---
 
-**ModelCheck** (`model-check`) is a comprehensive auditing toolkit built for LLM API gateways, third-party relays, cloud proxies, and self-hosted inference servers. It ships with a **CLI**, a **local Web Studio dashboard**, **zero-CDN self-contained interactive HTML reports**, and an **Antigravity Skill**.
+**ModelCheck** (`model-check`) is a comprehensive auditing toolkit built for LLM API gateways, third-party relays, cloud proxies, self-hosted inference servers, and **local authenticated AI CLI harnesses (`claude` / Claude Code, `agy` / Antigravity, `codex` / OpenAI Codex)**. It ships with a **CLI**, a **local Web Studio dashboard**, **zero-CDN self-contained interactive HTML reports**, **automatically co-generated A4 print-ready PDF reports**, and an **Agent Skill**.
 
-Give it any **Base URL** and **API Key** to verify whether an endpoint is serving the authentic model without spoofing or silent degradation, measure true streaming speed and concurrency resilience, detect silent multimodal/context drops, and audit token billing accuracy — all locally with offline reference banks.
+Provide either an **HTTP API (`Base URL` + `API Key`)** or a **local authenticated harness (`--harness claude | agy | codex`)** to verify whether an endpoint is serving the authentic model without spoofing or silent degradation, measure true streaming speed and concurrency resilience, detect silent multimodal/context drops, and audit token billing accuracy — all locally with offline reference banks.
+
+> **One-Prompt Install for AI Agents** — paste this single sentence to Antigravity, Claude Code, Codex, or any coding agent to install both the CLI codebase and the `model-check` Skill automatically:
+>
+> ```text
+> Please install ModelCheck (CLI + Agent Skill) on my machine by running `curl -fsSL https://raw.githubusercontent.com/kayaklee/ModelCheck/main/scripts/install.sh | bash` (clone & build the repo, link the `model-check` CLI, and install the `model-check` skill), then verify with `model-check harnesses` and tell me the installed paths.
+> ```
 
 ## Key Capabilities
 
-### 1. Multi-Protocol Model Discovery
-- Automatically probes and aggregates `GET /v1/models` (OpenAI `Bearer` & Anthropic `x-api-key`) and `GET /v1beta/models` (Gemini Native) with pagination cursor support.
+### 1. Dual Input Modes: HTTP API Endpoints & Local CLI Harnesses
+- **HTTP API Discovery**: Automatically probes and aggregates `GET /v1/models` (OpenAI `Bearer` & Anthropic `x-api-key`) and `GET /v1beta/models` (Gemini Native) with pagination cursor support.
+- **Local Authenticated Harnesses (`claude` / `agy` / `codex`)**: Audit local Claude Code (`claude`), Antigravity CLI (`agy`), or OpenAI Codex CLI (`codex`) directly without pasting API keys.
+  - **Fail-Fast Environment & Auth Pre-Flight**: Immediately verifies the local binary and active login status (`claude auth status` / `agy usage --json` / `codex login status`) right at task startup — aborting immediately with clear login instructions if missing or unauthenticated.
+  - Runs local harness capability probes (streaming NDJSON, native JSON Schema enforcement, instruction adherence, reasoning/effort) alongside authenticity fingerprinting, anti-degradation, performance, stability, and boundary suites.
 - Classifies model families, inferred compatible protocols, supported reasoning effort levels, and cross-references bundled fingerprint banks.
 
 ### 2. Four-Layer Model Authenticity & Anti-Degradation Forensics
@@ -60,25 +69,46 @@ Give it any **Base URL** and **API Key** to verify whether an endpoint is servin
 - Normalizes `inputTokens`, `uncachedInputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `visibleOutputTokens`, `reasoningTokens`, and `totalTokens` across all four protocols.
 - Reconciles reported usage against an independent local BPE-style estimator on pure-text requests to flag **suspected token inflation**, arithmetic mismatches, usage reporting coverage, cache hit ratio, and per-module estimated cost (USD).
 
-### 8. Interactive Offline HTML Reports, Web Studio & Antigravity Skill
-- **Zero-CDN Single-File HTML Reports**: Executive summary KPI strip, sortable/filterable multi-model comparison table (click any model row to smooth-scroll to deep-dive details), 6 interactive tabs per model, expandable raw redacted request/response evidence, inline SVG charts, and dark/light theme toggle.
-- **Local Web Studio**: Real-time SSE audit progress, interactive drill-down tabs, SQLite history drawer, and one-click JSON / Markdown / HTML export.
-- **Antigravity Skill**: Built-in workflow in [`.agents/skills/model-check/SKILL.md`](./.agents/skills/model-check/SKILL.md) for guided interactive model selection and auditing inside AI agent sessions.
+### 8. Bilingual Interactive HTML + A4 Print-Ready PDF Reports, Web Studio & Agent Skill
+- **Automatic Local-Language Reports (`zh` / `en`)**: Automatically matches your OS locale — generating **Chinese (`zh`)** on Chinese systems and **English (`en`)** on all non-Chinese systems (override anytime via `--lang auto|zh|en`, or switch live inside the HTML report).
+- **Zero-CDN Single-File Interactive HTML**: Executive summary KPI strip, sortable/filterable multi-model comparison table (click any model row to smooth-scroll to deep-dive details), 6 interactive tabs per model, expandable raw redacted request/response evidence, inline SVG charts, language switcher, and dark/light theme toggle.
+- **Co-Generated A4 Print-Ready PDF**: Whenever `--out-html` is requested (or via `--out-pdf` / Web Studio), ModelCheck automatically generates a matching **A4 portrait PDF** where every click-to-expand HTML section (all 6 model tabs, collapsible details, task assertions, and probe evidence) is fully laid out with editorial A4 pagination, crisp light print styling, and zero clipping.
+- **Local Web Studio**: Switch seamlessly between HTTP API and Local Harness modes, monitor real-time SSE audit progress, inspect assertions and evidence, browse SQLite history, and export JSON / Markdown / HTML / A4 PDF.
+- **Agent Skill**: Built-in workflow in [`.agents/skills/model-check/SKILL.md`](./.agents/skills/model-check/SKILL.md) supporting both HTTP API and local harness auditing with native interactive model selection.
 
 ---
 
 ## Quick Start
 
-Requires **Node.js ≥ 22** (uses built-in `fetch`, `WebAssembly`, and `node:sqlite`).
+Requires **Node.js ≥ 22** (uses built-in `fetch`, `WebAssembly`, and `node:sqlite`). A4 PDF generation uses your local Chrome / Chromium / Edge browser (no extra npm bloat).
+
+### Option A · One-Prompt Install (Paste to Any AI Agent)
+
+Simply paste this one sentence to your AI Agent (Antigravity, Claude Code, Codex, Cursor, etc.):
+
+```text
+Please install ModelCheck (CLI + Agent Skill) on my machine by running `curl -fsSL https://raw.githubusercontent.com/kayaklee/ModelCheck/main/scripts/install.sh | bash` (clone & build the repo, link the `model-check` CLI, and install the `model-check` skill), then verify with `model-check harnesses` and tell me the installed paths.
+```
+
+### Option B · One-Line Terminal Install
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kayaklee/ModelCheck/main/scripts/install.sh | bash
+```
+
+This idempotently clones/updates the repo into `~/.model-check/repo`, installs dependencies, builds the CLI & Web Studio, symlinks `~/.local/bin/model-check`, and installs the `model-check` Skill into `~/.gemini/config/skills/model-check` (plus `~/.claude/skills` / `~/.codex/skills` / `~/.agents/skills` when detected).
+
+### Option C · Manual Clone
 
 ```bash
 git clone https://github.com/kayaklee/ModelCheck.git
 cd ModelCheck
 npm install
 npm run build
+npm run install-skill   # Install global Skill pointing to this checkout
 ```
 
-### 1. CLI Usage
+### 1. CLI Usage — HTTP API Mode
 
 Using environment variables (`MODEL_CHECK_BASE_URL` / `MODEL_CHECK_API_KEY`) is recommended so API keys are never saved in your shell history (see [`.env.example`](./.env.example)):
 
@@ -87,56 +117,73 @@ export MODEL_CHECK_BASE_URL="https://api.example.com"
 export MODEL_CHECK_API_KEY="your-api-key"
 
 # 1) Discover available models
-npm run cli -- models
+model-check models
 
-# 2) Run a comprehensive quality audit (single model, comma-separated list, or "all")
-# Passing --out-html without a path writes a timestamped report to ./output/reports/
-npm run cli -- check \
+# 2) Run a comprehensive quality audit (auto-generates BOTH HTML + sibling A4 PDF in ./output/reports/)
+# Language defaults to your OS locale (Chinese on Chinese OS, English otherwise); override with --lang zh|en
+model-check check \
   -m claude-sonnet-4-6 \
   --preset standard \
   --out-html
 
-# Or specify a bare filename (automatically placed in ./output/reports/)
-npm run cli -- check \
+# Or specify a bare filename (writes ./output/reports/all-models-audit.html AND .pdf)
+model-check check \
   --model all \
   --preset quick \
   --out-html all-models-audit.html \
   --out-json all-models-audit.json
 
+# Skip PDF or write PDF to a custom path
+model-check check -m claude-sonnet-4-6 --out-html --no-pdf
+model-check check -m claude-sonnet-4-6 --out-pdf custom-a4.pdf --lang en
+
 # 3) Run focused API stability & concurrency stress testing
-npm run cli -- stability \
+model-check stability \
   -m claude-sonnet-4-6 \
   --seq 5 --waves 3 --concurrency 4 \
   --out-html
 
 # 4) List saved SQLite history runs (stored in ./output/history.sqlite)
-npm run cli -- history
+model-check history
 ```
 
-> See [`.agents/skills/model-check/references/cli-options.md`](./.agents/skills/model-check/references/cli-options.md) for the complete list of CLI flags, module toggles, and presets (`quick`, `standard`, `deep`).
+### 2. CLI Usage — Local Authenticated Harness Mode (`claude` / `agy` / `codex`)
 
-### 2. Local Web Studio Dashboard
+Audit your locally authenticated **Claude Code**, **Antigravity (`agy`)**, or **OpenAI Codex** CLI directly (fails immediately at startup if the binary is missing or not signed in):
+
+```bash
+# 1) Check installed local harnesses & run live auth pre-flight
+model-check harnesses --check
+
+# 2) Discover models exposed by a local harness
+model-check models --harness claude
+model-check models --harness agy
+model-check models --harness codex
+
+# 3) Run full audit through a local harness (emits interactive HTML + A4 PDF)
+model-check check --harness claude --preset standard --out-html
+model-check check --harness agy -m gemini-3-pro-high --preset quick --out-html
+model-check check --harness codex --preset quick --out-html
+
+# 4) Focused stability stress test through a local harness
+model-check stability --harness claude --seq 4 --waves 2 --concurrency 3 --out-html
+```
+
+> If `model-check` is not in your `PATH`, replace `model-check` with `npm run cli --` inside the repo or `bash ~/.gemini/config/skills/model-check/scripts/model-check.sh`. See [`.agents/skills/model-check/references/cli-options.md`](./.agents/skills/model-check/references/cli-options.md) for all flags and env vars.
+
+### 3. Local Web Studio Dashboard
 
 ```bash
 # Production build (single-port server)
 npm run build && npm start
 # Or via CLI with custom port
-npm run cli -- ui --port 4789
+model-check ui --port 4789
 
 # Development mode (hot reload)
 npm run dev
 ```
 
-Open `http://127.0.0.1:4789` in your browser to discover models, monitor live SSE progress, inspect every probe's assertions and redacted HTTP evidence, browse local audit history, and export JSON / Markdown / standalone HTML reports.
-
-### 3. Install as a Global Antigravity Skill
-
-```bash
-npm run build
-npm run install-skill
-```
-
-This installs the skill to `~/.gemini/config/skills/model-check` and records your local repository path automatically (without modifying tracked repository files). Once installed, share a Base URL and API Key in chat to interactively pick models, choose an audit preset, and receive a standalone HTML report under `./output/reports/`.
+Open `http://127.0.0.1:4789` in your browser to switch between HTTP API and Local Harness modes, monitor live SSE progress, inspect every probe's assertions and redacted HTTP evidence, browse local audit history, and export JSON / Markdown / interactive HTML / A4 PDF reports.
 
 ---
 
@@ -147,11 +194,13 @@ All runtime artifacts are isolated under `./output/` (gitignored by default):
 ```text
 output/                          # Ignored by Git (configurable via MODEL_CHECK_OUTPUT_DIR)
 ├── history.sqlite               # Local SQLite audit run history (configurable via MODEL_CHECK_DB_PATH)
-└── reports/                     # Default destination for exported HTML / Markdown / JSON reports
-    └── model-check-report-YYYYMMDD-HHmmss.html
+└── reports/                     # Default destination for exported HTML / A4 PDF / Markdown / JSON reports
+    ├── model-check-report-YYYYMMDD-HHmmss.html
+    └── model-check-report-YYYYMMDD-HHmmss.pdf
 ```
 
-- `--out-html` / `--out-md` / `--out-json` with **no filename** generates a timestamped file under `./output/reports/`.
+- `--out-html` / `--out-pdf` / `--out-md` / `--out-json` with **no filename** generates a timestamped file under `./output/reports/`.
+- `--out-html` automatically emits a sibling A4 print-ready `.pdf` with the same stem unless `--no-pdf` is passed.
 - Passing a **bare filename** (e.g. `--out-html report.html`) writes to `./output/reports/report.html` (or `--out-dir <dir>`).
 - Passing an **explicit path** containing a directory separator (e.g. `./custom/report.html` or `/tmp/report.html`) writes to that exact location and creates parent directories automatically.
 
@@ -180,14 +229,19 @@ output/                          # Ignored by Git (configurable via MODEL_CHECK_
 │       ├── storage.ts           # Node native SQLite history persistence
 │       ├── url-resolver.ts      # Multi-protocol Base URL normalizer
 │       ├── attachments.ts       # Procedural OCR PNG & PDF 1.4 generators
-│       ├── html-reporter.ts     # Zero-CDN interactive single-file HTML builder
+│       ├── locale.ts            # Local OS language auto-detection (zh / en)
+│       ├── html-reporter.ts     # Bilingual single-file HTML & A4 print layout builder
+│       ├── pdf-reporter.ts      # Headless Chrome A4 PDF generator
 │       ├── reporters.ts         # Terminal ANSI & Markdown report formatters
+│       ├── harness/             # Local Claude Code / AGY / Codex CLI runners & fail-fast preflight
 │       ├── fingerprint/         # Dubias 84-model, ModelTrace v6, Bayesian tokenizer
 │       ├── intelligence/        # Deterministic anti-degradation suite
 │       ├── protocol/            # OpenAI Chat/Responses, Anthropic, Gemini, Provider FP
 │       ├── performance/         # Streaming TTFT / TPOT / ITL / TPS benchmark
 │       ├── stability/           # Sequential + concurrent burst stress runner
 │       └── boundary/            # Stepped long-context, timeout recovery, Unicode suite
+├── scripts/
+│   └── install.sh               # One-command CLI + multi-agent Skill installer
 ├── web/                         # React 19 + Vite + Tailwind CSS Web Studio UI
 ├── data/                        # Bundled offline reference banks (MIT-licensed)
 ├── tests/                       # Vitest unit & end-to-end mock gateway test suite

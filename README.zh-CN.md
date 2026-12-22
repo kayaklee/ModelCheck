@@ -14,14 +14,23 @@
 
 ---
 
-**ModelCheck**（`model-check`）是一款面向大模型 API 网关、中转站、云代理与自建推理服务的全维度质量审计工具，同时提供 **CLI 命令行**、**本地 Web Studio 可视化控制台**、**零外链离线交互式单文件 HTML 报告**，以及内置的 **Antigravity Skill**。
+**ModelCheck**（`model-check`）是一款面向大模型 API 网关、中转站、云代理、自建推理服务以及**本地已认证 CLI Harness（Claude Code `claude` / Antigravity `agy` / OpenAI Codex `codex`）**的全维度质量审计工具，同时提供 **CLI 命令行**、**本地 Web Studio 可视化控制台**、**零外链离线交互式单文件 HTML 报告**、**自动同步生成的 A4 排版展开版 PDF 报告**，以及内置的 **Agent Skill**。
 
-只需提供任意接口的 **Base URL** 与 **API Key**，即可本地离线打分并验证上游是否真实提供目标模型（防套壳、防静默降智）、探测多协议兼容细节与上游供应商画像、排查 HTTP 200 静默丢图/丢附件与长上下文静默截断、压测流式速度与并发稳定性，并对 Token 计费进行双向对账。
+只需提供任意接口的 **Base URL + API Key**，或直接指定本地已登录的 **`--harness claude | agy | codex`**，即可本地离线打分并验证上游是否真实提供目标模型（防套壳、防静默降智）、探测多协议或本地 Harness 兼容细节与供应商画像、排查 HTTP 200 静默丢图/丢附件与长上下文静默截断、压测流式速度与并发稳定性，并对 Token 计费进行双向对账。
+
+> **一句话粘贴给 Agent 自动安装** — 直接把下面这句话粘贴给 Antigravity、Claude Code、Codex 或任意编码 Agent，即可一键完成配套 CLI 代码程序与 `model-check` Skill 的完整安装：
+>
+> ```text
+> 请帮我在本机安装 ModelCheck（包含配套 CLI 代码程序与 `model-check` Skill）：执行 `curl -fsSL https://raw.githubusercontent.com/kayaklee/ModelCheck/main/scripts/install.sh | bash`（自动拉取仓库、安装依赖并构建 CLI，同时安装全局 Skill），安装完成后运行 `model-check harnesses` 验证环境并告诉我安装路径与使用方式。
+> ```
 
 ## 核心能力
 
-### 1. 多协议模型列表发现（Model Discovery）
-- 自动并行探测并汇总 `GET /v1/models`（OpenAI `Bearer` 与 Anthropic `x-api-key`）及 `GET /v1beta/models`（Gemini Native），支持游标分页拉取。
+### 1. 双模式目标接入：HTTP API 与本地 CLI Harness
+- **多协议 HTTP API 发现**：自动并行探测并汇总 `GET /v1/models`（OpenAI `Bearer` 与 Anthropic `x-api-key`）及 `GET /v1beta/models`（Gemini Native），支持游标分页拉取。
+- **本地已认证 CLI Harness（`claude` / `agy` / `codex`）**：支持直接调用本机已登录的 **Claude Code（`claude`）**、**Antigravity CLI（`agy`）** 或 **OpenAI Codex CLI（`codex`）** 进行质量检测，无需手动提取或传入 API Key。
+  - **启动即失败的环境与认证预检（Fail-Fast）**：任务启动后第一时间检测本地二进制是否存在以及登录态是否有效（`claude auth status` / `agy usage --json` / `codex login status`），未安装或未完成登录认证会**立即失败中止**并给出明确登录指引，绝不空跑探针。
+  - 内置 Harness 能力体检矩阵（非交互运行、流式 NDJSON、原生 JSON Schema 约束、指令遵循、推理档位）并无缝衔接四维真伪防降智、性能、稳定性与长上下文边界全套检测。
 - 自动识别模型家族、推断可用协议、解析推理档位（Reasoning Efforts）并自动比对内置指纹库收录状态。
 
 ### 2. 四维模型真实性与防降智取证（Authenticity & Anti-Degradation）
@@ -60,25 +69,46 @@
 - 跨四大协议统一归一化 `inputTokens`、`uncachedInputTokens`、`cacheReadTokens`、`cacheWriteTokens`、`visibleOutputTokens`、`reasoningTokens`、`totalTokens`。
 - 在纯文本样本上将上报用量与独立本地 BPE 估算器进行双向对账，自动标记**疑似虚报计费**、算术加和异常、Usage 上报覆盖率、缓存命中率及分模块估算费用（USD）。
 
-### 8. 交互式单文件 HTML 报告、Web Studio 与 Antigravity Skill
-- **零外链离线单文件 HTML 报告**：顶部内置执行总览与**可排序/可筛选的多模型汇总对比表**，点击任意模型行平滑跳转下方深度详情（含 6 大交互标签页、脱敏原始请求/响应展开、SVG 图表与深浅色主题切换）。
-- **本地 Web Studio 控制台**：实时查看 SSE 探测进度、展开探针断言与证据、管理本地 SQLite 历史记录、一键导出 JSON / Markdown / 独立 HTML 报告。
-- **Antigravity Skill 集成**：内置 [`.agents/skills/model-check/SKILL.md`](./.agents/skills/model-check/SKILL.md)，在对话中直接提供 Base URL 与 API Key 即可弹窗勾选模型与深度并自动产出 HTML 报告。
+### 8. 自动匹配本机语言的双语 HTML + A4 排版 PDF 报告、Web Studio 与 Agent Skill
+- **默认跟随本机系统语言（中文 / 英文）**：HTML 与 PDF 报告默认自动识别本机语言环境——中文系统默认生成**中文报告**，非中文系统默认生成**英文报告**；也支持通过 `--lang auto|zh|en` 手动指定，或在 HTML 报告顶部一键实时切换中/英文。
+- **零外链离线单文件 HTML 报告**：顶部内置执行总览与**可排序/可筛选的多模型汇总对比表**，点击任意模型行平滑跳转下方深度详情（含 6 大交互标签页、脱敏原始请求/响应展开、SVG 图表、中英文切换与深浅色主题切换）。
+- **同步生成匹配 A4 纸张布局的完整展开版 PDF**：使用 `--out-html` 导出时自动在同目录生成同名 **A4 竖版 PDF**（也支持 `--out-pdf` 单独导出或 Web Studio 一键下载）。针对 HTML 中所有需点击切换或展开的内容（6 大模型标签页、折叠明细、防降智任务断言与关键探针细节），PDF 专用印刷排版引擎会自动**全部铺开展示**，并处理好分页、防卡片截断与高清浅色印刷样式。
+- **本地 Web Studio 控制台**：自由切换 HTTP API / 本地 Harness 检测模式，实时查看 SSE 探测进度、展开探针断言与证据、管理本地 SQLite 历史记录、一键导出 JSON / Markdown / 独立 HTML / A4 PDF 报告。
+- **Agent Skill 集成**：内置 [`.agents/skills/model-check/SKILL.md`](./.agents/skills/model-check/SKILL.md)，在对话中提供 Base URL + API Key 或直接指定本地 `claude`/`agy`/`codex`，即可弹窗勾选模型与深度并同步产出 HTML + A4 PDF 双报告。
 
 ---
 
 ## 快速开始
 
-环境要求：**Node.js ≥ 22**（使用原生 `fetch`、`WebAssembly` 与 `node:sqlite`）。
+环境要求：**Node.js ≥ 22**（使用原生 `fetch`、`WebAssembly` 与 `node:sqlite`）。生成 A4 PDF 时会自动调用本机已安装的 Chrome / Chromium / Edge 浏览器（零额外大体积依赖）。
+
+### 方式一 · 一句话粘贴给 Agent 自动安装（最简单，推荐）
+
+直接把下面这句话复制粘贴给你的 AI Agent（Antigravity、Claude Code、Codex、Cursor 等）：
+
+```text
+请帮我在本机安装 ModelCheck（包含配套 CLI 代码程序与 `model-check` Skill）：执行 `curl -fsSL https://raw.githubusercontent.com/kayaklee/ModelCheck/main/scripts/install.sh | bash`（自动拉取仓库、安装依赖并构建 CLI，同时安装全局 Skill），安装完成后运行 `model-check harnesses` 验证环境并告诉我安装路径与使用方式。
+```
+
+### 方式二 · 终端一行命令安装
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/kayaklee/ModelCheck/main/scripts/install.sh | bash
+```
+
+脚本会自动将仓库拉取/更新到 `~/.model-check/repo`，安装依赖并构建 CLI 与 Web Studio，将 `model-check` 软链到 `~/.local/bin/model-check`，并把 `model-check` Skill 安装到 `~/.gemini/config/skills/model-check`（如检测到本机存在 Claude Code / Codex / `.agents` 目录也会一并安装）。
+
+### 方式三 · 手动克隆开发
 
 ```bash
 git clone https://github.com/kayaklee/ModelCheck.git
 cd ModelCheck
 npm install
 npm run build
+npm run install-skill   # 安装全局 Skill 并绑定当前本地仓库
 ```
 
-### 1. CLI 命令行使用
+### 1. CLI 命令行使用 — HTTP API 模式
 
 推荐通过环境变量传入 `MODEL_CHECK_BASE_URL` 和 `MODEL_CHECK_API_KEY`（参考 [`.env.example`](./.env.example)），避免密钥留在 Shell 历史记录中：
 
@@ -87,56 +117,73 @@ export MODEL_CHECK_BASE_URL="https://api.example.com"
 export MODEL_CHECK_API_KEY="your-api-key"
 
 # 1) 发现并检查可用模型列表
-npm run cli -- models
+model-check models
 
-# 2) 运行全面模型质量检测（支持单模型、逗号分隔多模型或 --model all 全测）
-# 直接传 --out-html（不带路径）会自动在 ./output/reports/ 下生成带时间戳的 HTML 报告
-npm run cli -- check \
+# 2) 运行全面模型质量检测（自动同步生成交互式 HTML + 同名 A4 排版 PDF 到 ./output/reports/）
+# 报告语言默认跟随本机系统语言（中文系统出中文，非中文系统出英文），可用 --lang zh|en 覆盖
+model-check check \
   -m claude-sonnet-4-6 \
   --preset standard \
   --out-html
 
-# 传入纯文件名也会自动归档至 ./output/reports/
-npm run cli -- check \
+# 传入纯文件名也会自动归档至 ./output/reports/（同时产出 .html 与 .pdf）
+model-check check \
   --model all \
   --preset quick \
   --out-html all-models-audit.html \
   --out-json all-models-audit.json
 
+# 如需跳过 PDF 或单独指定 PDF 路径/语言
+model-check check -m claude-sonnet-4-6 --out-html --no-pdf
+model-check check -m claude-sonnet-4-6 --out-pdf custom-a4.pdf --lang en
+
 # 3) 专项 API 稳定性与并发压测
-npm run cli -- stability \
+model-check stability \
   -m claude-sonnet-4-6 \
   --seq 5 --waves 3 --concurrency 4 \
   --out-html
 
 # 4) 查看本地 SQLite 历史记录（位于 ./output/history.sqlite）
-npm run cli -- history
+model-check history
 ```
 
-> 更多高级参数、模块开关与 `quick` / `standard` / `deep` 预设说明请见 [`.agents/skills/model-check/references/cli-options.md`](./.agents/skills/model-check/references/cli-options.md)。
+### 2. CLI 命令行使用 — 本地 Harness 模式（Claude Code / AGY / Codex）
 
-### 2. 启动本地 Web Studio 可视化控制台
+直接调用本机已登录认证的 `claude`、`agy` 或 `codex` 执行检测（若未安装或未登录，启动后的环境预检会**立即失败**）：
+
+```bash
+# 1) 检查本机已安装的 Harness 并执行登录态预检
+model-check harnesses --check
+
+# 2) 拉取本地 Harness 可用模型列表
+model-check models --harness claude
+model-check models --harness agy
+model-check models --harness codex
+
+# 3) 通过本地 Harness 运行全面检测（同步产出交互式 HTML + A4 排版 PDF）
+model-check check --harness claude --preset standard --out-html
+model-check check --harness agy -m gemini-3-pro-high --preset quick --out-html
+model-check check --harness codex --preset quick --out-html
+
+# 4) 通过本地 Harness 进行稳定性与并发压测
+model-check stability --harness claude --seq 4 --waves 2 --concurrency 3 --out-html
+```
+
+> 若 `~/.local/bin` 不在 `PATH` 中，可在仓库目录用 `npm run cli --` 代替 `model-check`，或执行 `bash ~/.gemini/config/skills/model-check/scripts/model-check.sh`。更多高级参数与环境变量请见 [`.agents/skills/model-check/references/cli-options.md`](./.agents/skills/model-check/references/cli-options.md)。
+
+### 3. 启动本地 Web Studio 可视化控制台
 
 ```bash
 # 生产模式（编译后单端口服务）
 npm run build && npm start
 # 或通过 CLI 指定端口启动
-npm run cli -- ui --port 4789
+model-check ui --port 4789
 
 # 开发模式（前后端热重载）
 npm run dev
 ```
 
-打开浏览器访问 `http://127.0.0.1:4789` 即可使用可视化检测工作台。
-
-### 3. 一键安装为全局 Antigravity Skill
-
-```bash
-npm run build
-npm run install-skill
-```
-
-该命令会将 Skill 安装到 `~/.gemini/config/skills/model-check`，并自动在本地记录你的仓库路径（不污染 Git 追踪文件）。安装后只需在对话中发送 Base URL 和 API Key，即可通过原生多选框勾选模型并自动生成交互式 HTML 报告到 `./output/reports/`。
+打开浏览器访问 `http://127.0.0.1:4789` 即可在可视化检测工作台中自由切换 HTTP API / 本地 Harness 模式，查看实时进度并导出 JSON / Markdown / 独立 HTML / A4 PDF 报告。
 
 ---
 
@@ -147,11 +194,13 @@ npm run install-skill
 ```text
 output/                          # 已加入 .gitignore（可通过 MODEL_CHECK_OUTPUT_DIR 自定义）
 ├── history.sqlite               # 本地 SQLite 历史记录（可通过 MODEL_CHECK_DB_PATH 自定义）
-└── reports/                     # CLI / Skill 默认报告导出目录（HTML / Markdown / JSON）
-    └── model-check-report-YYYYMMDD-HHmmss.html
+└── reports/                     # CLI / Skill 默认报告导出目录（HTML / A4 PDF / Markdown / JSON）
+    ├── model-check-report-YYYYMMDD-HHmmss.html
+    └── model-check-report-YYYYMMDD-HHmmss.pdf
 ```
 
-- `--out-html` / `--out-md` / `--out-json` **省略路径**时，自动生成带时间戳的文件到 `./output/reports/`。
+- `--out-html` / `--out-pdf` / `--out-md` / `--out-json` **省略路径**时，自动生成带时间戳的文件到 `./output/reports/`。
+- 使用 `--out-html` 时会自动在同一目录生成同名 A4 排版 `.pdf`（传入 `--no-pdf` 可关闭）。
 - 传入**纯文件名**（如 `--out-html report.html`）时，自动写入 `./output/reports/report.html`（或通过 `--out-dir <dir>` 指定目录）。
 - 传入**包含目录分隔符的显式路径**（如 `./custom/report.html` 或 `/tmp/report.html`）时，按指定路径写入并自动创建父目录。
 
@@ -180,14 +229,19 @@ output/                          # 已加入 .gitignore（可通过 MODEL_CHECK_
 │       ├── storage.ts           # Node 原生 SQLite 历史持久化
 │       ├── url-resolver.ts      # 多协议 Base URL 归一化解析器
 │       ├── attachments.ts       # 程序化 OCR PNG 与 PDF 1.4 生成器
-│       ├── html-reporter.ts     # 零外链交互式单文件 HTML 报告生成器
+│       ├── locale.ts            # 本机系统语言自动检测（zh / en）
+│       ├── html-reporter.ts     # 中英双语单文件 HTML 与 A4 打印展开排版引擎
+│       ├── pdf-reporter.ts      # Headless Chrome A4 PDF 生成器
 │       ├── reporters.ts         # 终端 ANSI 与 Markdown 报告格式化器
+│       ├── harness/             # 本地 Claude Code / AGY / Codex 调用器与启动即失败预检
 │       ├── fingerprint/         # Dubias 84 模型、ModelTrace v6 开集与贝叶斯分词器引擎
 │       ├── intelligence/        # 确定性防降智能力体检套件
 │       ├── protocol/            # OpenAI Chat/Responses、Anthropic、Gemini 与供应商画像
 │       ├── performance/         # 流式 TTFT / TPOT / ITL / TPS 基准压测
 │       ├── stability/           # 串行基线 + 多波次并发突刺稳定性压测
 │       └── boundary/            # 阶梯长上下文、超时恢复与 Unicode 边界套件
+├── scripts/
+│   └── install.sh               # 一键安装 CLI + 多 Agent Skill 脚本
 ├── web/                         # React 19 + Vite + Tailwind CSS Web Studio 前端
 ├── data/                        # 内置离线开源指纹与分词器参考库（MIT 协议）
 ├── tests/                       # Vitest 单元测试与 Mock 网关端到端测试

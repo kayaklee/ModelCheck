@@ -6,6 +6,7 @@ import type {
   AuditProgressEvent,
   AuditReport,
   DiscoveredModel,
+  HarnessPreflightResult,
   ModelAuditReport,
   ModelDiscoveryResult,
   ProtocolProbeResult,
@@ -13,6 +14,14 @@ import type {
 } from './types.js';
 import { resolveEndpoints, endpointForFormat, normalizeBaseUrl } from './url-resolver.js';
 import { discoverModels, inferModelFamily } from './model-discovery.js';
+import { detectSystemLocale, pickText } from './locale.js';
+import {
+  assertHarnessReady,
+  discoverHarnessModels,
+  HARNESS_DISPLAY_NAMES,
+  normalizeHarnessName,
+} from './harness/runner.js';
+import { runHarnessCapabilitySuite } from './harness/suite.js';
 import { loadDubiasBankMeta } from './fingerprint/dubias-core.js';
 import { matchExpectedBankModel } from './fingerprint/expected-model.js';
 import { runAuxiliaryProbes } from './protocol/auxiliary.js';
@@ -153,9 +162,25 @@ export async function runFullAudit(
   const startedAt = new Date().toISOString();
   const t0 = performance.now();
   const preset: AuditPreset = config.preset ?? 'standard';
+  const locale = detectSystemLocale(config.locale);
+  const harness = normalizeHarnessName(config.harness);
+  const isHarness = Boolean(harness);
   const modules = defaultModulesForPreset(preset, config.modules);
+  if (isHarness) {
+    // Local agent harnesses inject their own system prompt, so raw empty-wrapper tokenizer probing is skipped.
+    modules.tokenizer = false;
+  }
   const timeoutMs = config.timeoutMs ?? 90_000;
-  const endpoints = resolveEndpoints(config.baseUrl);
+  if (!isHarness && (!config.baseUrl || !config.apiKey)) {
+    throw new Error(
+      pickText(
+        locale,
+        '请提供 Base URL 与 API Key，或通过 --harness 指定本地 harness（claude / agy / codex）。',
+        'Provide either baseUrl + apiKey, or a local --harness (claude | agy | codex).',
+      ),
+    );
+  }
+  const endpoints = !isHarness ? resolveEndpoints(config.baseUrl!) : undefined;
   const dubiasMeta = loadDubiasBankMeta();
 
   let completedSteps = 0;
@@ -182,30 +207,90 @@ export async function runFullAudit(
     });
   };
 
-  emitProgress('init', `初始化检测任务 (${preset} 模式) -> ${endpoints.rootUrl}`);
+  let harnessPreflight: HarnessPreflightResult | undefined;
+  let discovery: ModelDiscoveryResult | undefined;
+
+  if (harness) {
+    emitProgress(
+      'init',
+      pickText(
+        locale,
+        `环境与登录预检 (${HARNESS_DISPLAY_NAMES[harness]})...`,
+        `Pre-flight environment & authentication check (${HARNESS_DISPLAY_NAMES[harness]})...`,
+      ),
+    );
+    try {
+      harnessPreflight = await assertHarnessReady(harness, { locale, timeoutMs: Math.min(timeoutMs, 20_000) });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      emitProgress('error', msg);
+      throw err;
+    }
+    emitProgress(
+      'init',
+      pickText(
+        locale,
+        `环境预检通过：${harnessPreflight.authDetail}`,
+        `Pre-flight passed: ${harnessPreflight.authDetail}`,
+      ),
+    );
+  } else {
+    emitProgress(
+      'init',
+      pickText(
+        locale,
+        `初始化检测任务 (${preset} 模式) -> ${endpoints!.rootUrl}`,
+        `Initializing audit (${preset} preset) -> ${endpoints!.rootUrl}`,
+      ),
+    );
+  }
 
   const globalLedger: UsageLedgerEntry[] = [];
-  let discovery: ModelDiscoveryResult | undefined;
 
   // 1. Model Discovery
   if (modules.discovery && !callbacks.signal?.aborted) {
-    emitProgress('discovery', `正在拉取模型列表 (${endpoints.modelsListOpenAI})...`);
-    discovery = await discoverModels({
-      baseUrl: config.baseUrl,
-      apiKey: config.apiKey,
-      timeoutMs,
-      signal: callbacks.signal,
-      extraHeaders: config.extraHeaders,
-      matchExpectedBankCategory: (id) =>
-        matchExpectedBankModel(
-          id,
-          dubiasMeta.models.map((m) => ({ id: m.id, displayName: m.display_name })),
-        ),
-    });
-    emitProgress('discovery', `发现 ${discovery.totalCount} 个可用模型`, {
-      advance: true,
-      detail: { totalModels: discovery.totalCount, families: discovery.families },
-    });
+    if (harness) {
+      emitProgress(
+        'discovery',
+        pickText(locale, `正在获取 ${HARNESS_DISPLAY_NAMES[harness]} 可用模型...`, `Listing models from ${HARNESS_DISPLAY_NAMES[harness]}...`),
+      );
+      const hDisc = await discoverHarnessModels(harness, {
+        locale,
+        matchExpectedBankCategory: (id) =>
+          matchExpectedBankModel(
+            id,
+            dubiasMeta.models.map((m) => ({ id: m.id, displayName: m.display_name })),
+          ),
+      });
+      discovery = hDisc.discovery;
+      emitProgress(
+        'discovery',
+        pickText(locale, `发现 ${discovery.totalCount} 个可用模型`, `Discovered ${discovery.totalCount} model(s)`),
+        { advance: true, detail: { totalModels: discovery.totalCount, families: discovery.families } },
+      );
+    } else {
+      emitProgress(
+        'discovery',
+        pickText(locale, `正在拉取模型列表 (${endpoints!.modelsListOpenAI})...`, `Fetching models (${endpoints!.modelsListOpenAI})...`),
+      );
+      discovery = await discoverModels({
+        baseUrl: config.baseUrl!,
+        apiKey: config.apiKey!,
+        timeoutMs,
+        signal: callbacks.signal,
+        extraHeaders: config.extraHeaders,
+        matchExpectedBankCategory: (id) =>
+          matchExpectedBankModel(
+            id,
+            dubiasMeta.models.map((m) => ({ id: m.id, displayName: m.display_name })),
+          ),
+      });
+      emitProgress(
+        'discovery',
+        pickText(locale, `发现 ${discovery.totalCount} 个可用模型`, `Discovered ${discovery.totalCount} model(s)`),
+        { advance: true, detail: { totalModels: discovery.totalCount, families: discovery.families } },
+      );
+    }
   }
 
   // Determine target models (supports 'all' / '*' to audit every discovered model!)
@@ -213,14 +298,19 @@ export async function runFullAudit(
   const wantsAllModels = targetModels.some((m) => m.toLowerCase() === 'all' || m === '*');
   if (wantsAllModels && discovery && discovery.models.length > 0) {
     targetModels = discovery.models.map((m) => m.id);
-  } else if (targetModels.length === 0 && discovery && discovery.models.length > 0) {
-    // Pick the first model in fingerprint bank if available, otherwise first discovered model
-    const preferred = discovery.models.find((m) => m.inFingerprintBank) ?? discovery.models[0];
-    targetModels = [preferred.id];
+  } else if (targetModels.length === 0) {
+    if (harness) {
+      const firstDiscovered = discovery?.models[0]?.id;
+      targetModels = [firstDiscovered || 'default'];
+    } else if (discovery && discovery.models.length > 0) {
+      const preferred = discovery.models.find((m) => m.inFingerprintBank) ?? discovery.models[0];
+      targetModels = [preferred.id];
+    }
   }
 
-  const targetSurfaces: ProtocolSurface[] =
-    config.protocolSurfaces && config.protocolSurfaces.length > 0
+  const targetSurfaces: ProtocolSurface[] = isHarness
+    ? ['harness']
+    : config.protocolSurfaces && config.protocolSurfaces.length > 0
       ? config.protocolSurfaces
       : ['auxiliary', 'openai_chat', 'openai_responses', 'anthropic_messages', 'gemini_native'];
 
@@ -229,10 +319,10 @@ export async function runFullAudit(
     ? stabilityCfg.sequentialCount + stabilityCfg.burstWaves * stabilityCfg.concurrency
     : 0;
   const contextTiers = defaultContextTiersForPreset(preset, config.boundary);
-  const boundaryPlannedCount = modules.boundary ? contextTiers.length + 3 : 0;
+  const boundaryPlannedCount = modules.boundary ? contextTiers.length + (isHarness ? 2 : 3) : 0;
 
   const perModelSteps =
-    (modules.protocol ? 22 : 0) +
+    (modules.protocol ? (isHarness ? 6 : 22) : 0) +
     (modules.fingerprint ? 4 : 0) +
     (modules.tokenizer ? 3 : 0) +
     (modules.antiDegradation ? (preset === 'quick' ? 3 : 5) : 0) +
@@ -241,16 +331,19 @@ export async function runFullAudit(
     boundaryPlannedCount;
   totalSteps = 2 + Math.max(1, targetModels.length) * Math.max(1, perModelSteps);
 
-  // 2. Gateway Auxiliary Probes (run once per baseUrl using first target model)
+  // 2. Gateway Auxiliary Probes (HTTP API mode only)
   let auxiliaryProbes: ProtocolProbeResult[] = [];
-  if (modules.protocol && targetSurfaces.includes('auxiliary') && !callbacks.signal?.aborted) {
-    emitProgress('auxiliary', '正在探测网关发现、鉴权、边界与伴随协议接口...');
+  if (!isHarness && modules.protocol && targetSurfaces.includes('auxiliary') && !callbacks.signal?.aborted) {
+    emitProgress(
+      'auxiliary',
+      pickText(locale, '正在探测网关发现、鉴权、边界与伴随协议接口...', 'Probing gateway discovery, auth, boundary & auxiliary endpoints...'),
+    );
     auxiliaryProbes = await runAuxiliaryProbes(
       {
-        baseUrl: config.baseUrl,
-        apiKey: config.apiKey,
+        baseUrl: config.baseUrl!,
+        apiKey: config.apiKey!,
         model: targetModels[0] ?? '',
-        endpoints,
+        endpoints: endpoints!,
         preset,
         timeoutMs,
         includeCacheProbes: false,
@@ -298,53 +391,95 @@ export async function runFullAudit(
     const includeForensicProbes = config.includeForensicProbes ?? true;
 
     let protocolSurfacesResult: Awaited<ReturnType<typeof runModelProtocolSuites>> | undefined;
+    let harnessSuiteResult: Awaited<ReturnType<typeof runHarnessCapabilitySuite>> | undefined;
     if (modules.protocol) {
-      emitProgress('protocol', `开始检测 ${modelId} 多协议兼容性矩阵...`, { model: modelId });
-      protocolSurfacesResult = await runModelProtocolSuites(
-        {
-          baseUrl: config.baseUrl,
-          apiKey: config.apiKey,
+      if (harness && harnessPreflight) {
+        emitProgress(
+          'protocol',
+          pickText(locale, `开始检测 ${modelId} 本地 Harness 能力探针...`, `Running ${HARNESS_DISPLAY_NAMES[harness]} capability probes for ${modelId}...`),
+          { model: modelId },
+        );
+        harnessSuiteResult = await runHarnessCapabilitySuite({
+          harness,
+          preflight: harnessPreflight,
           model: modelId,
-          endpoints,
           preset,
+          locale,
           timeoutMs,
-          includeCacheProbes,
-          includeVisionProbes,
-          includeForensicProbes,
-          extraHeaders: config.extraHeaders,
           signal: callbacks.signal,
-        },
-        targetSurfaces,
-        (probe) => {
-          emitProgress('protocol', `[${modelId}] ${probe.surface} · ${probe.name} -> ${probe.status.toUpperCase()}`, {
+          onProbe: (probe) => {
+            emitProgress('protocol', `[${modelId}] harness · ${probe.name} -> ${probe.status.toUpperCase()}`, {
+              model: modelId,
+              probeId: probe.id,
+              advance: true,
+            });
+          },
+        });
+        for (const u of harnessSuiteResult.usageEntries) {
+          const entry: UsageLedgerEntry = {
+            module: u.module,
             model: modelId,
-            probeId: probe.id,
-            advance: true,
-          });
-        },
-      );
-      for (const u of protocolSurfacesResult.usageEntries) {
-        const entry: UsageLedgerEntry = {
-          module: u.module,
-          model: modelId,
-          success: u.success,
-          pureText: u.pureText,
-          label: u.label,
-          usage: u.usage,
-        };
-        modelLedger.push(entry);
-        globalLedger.push(entry);
+            success: u.success,
+            pureText: u.pureText,
+            label: u.label,
+            usage: u.usage,
+          };
+          modelLedger.push(entry);
+          globalLedger.push(entry);
+        }
+      } else {
+        emitProgress(
+          'protocol',
+          pickText(locale, `开始检测 ${modelId} 多协议兼容性矩阵...`, `Running multi-protocol compatibility matrix for ${modelId}...`),
+          { model: modelId },
+        );
+        protocolSurfacesResult = await runModelProtocolSuites(
+          {
+            baseUrl: config.baseUrl!,
+            apiKey: config.apiKey!,
+            model: modelId,
+            endpoints: endpoints!,
+            preset,
+            timeoutMs,
+            includeCacheProbes,
+            includeVisionProbes,
+            includeForensicProbes,
+            extraHeaders: config.extraHeaders,
+            signal: callbacks.signal,
+          },
+          targetSurfaces,
+          (probe) => {
+            emitProgress('protocol', `[${modelId}] ${probe.surface} · ${probe.name} -> ${probe.status.toUpperCase()}`, {
+              model: modelId,
+              probeId: probe.id,
+              advance: true,
+            });
+          },
+        );
+        for (const u of protocolSurfacesResult.usageEntries) {
+          const entry: UsageLedgerEntry = {
+            module: u.module,
+            model: modelId,
+            success: u.success,
+            pureText: u.pureText,
+            label: u.label,
+            usage: u.usage,
+          };
+          modelLedger.push(entry);
+          globalLedger.push(entry);
+        }
       }
     }
 
     // Choose best verified protocol for authenticity & performance tests
-    const primaryProtocol: ApiFormat =
-      config.preferredProtocol && config.preferredProtocol !== 'auto'
+    const primaryProtocol: ApiFormat = isHarness
+      ? 'harness'
+      : config.preferredProtocol && config.preferredProtocol !== 'auto'
         ? config.preferredProtocol
         : protocolSurfacesResult?.bestFormatForModel ??
           (await detectWorkingFormat(
-            config.baseUrl,
-            config.apiKey,
+            config.baseUrl!,
+            config.apiKey!,
             modelId,
             config.preferredProtocol,
             timeoutMs,
@@ -358,6 +493,9 @@ export async function runFullAudit(
       const auth = await runAuthenticityAudit({
         baseUrl: config.baseUrl,
         apiKey: config.apiKey,
+        harness,
+        harnessBinaryPath: harnessPreflight?.binaryPath,
+        locale,
         model: modelId,
         format: primaryProtocol,
         reasoningEffort: config.reasoningEffort,
@@ -365,7 +503,9 @@ export async function runFullAudit(
         runTokenizer: modules.tokenizer,
         runAntiDegradation: modules.antiDegradation,
         quickAntiDegradation: preset === 'quick',
-        protocolForensics: protocolSurfacesResult?.forensics,
+        protocolForensics:
+          protocolSurfacesResult?.forensics ??
+          (harnessSuiteResult ? { reportedModelsObserved: harnessSuiteResult.observedModels } : undefined),
         timeoutMs,
         signal: callbacks.signal,
         extraHeaders: config.extraHeaders,
@@ -378,7 +518,7 @@ export async function runFullAudit(
           module: u.module,
           model: modelId,
           success: u.success,
-          pureText: u.module === 'fingerprint' && (u.usage?.reasoningTokens ?? 0) === 0,
+          pureText: !isHarness && u.module === 'fingerprint' && (u.usage?.reasoningTokens ?? 0) === 0,
           label: u.module,
           usage: u.usage,
         };
@@ -391,12 +531,20 @@ export async function runFullAudit(
     let performanceReport: ModelAuditReport['performance'];
     if (modules.performance && !callbacks.signal?.aborted) {
       const sampleCount = config.benchmarkSamples ?? (preset === 'quick' ? 3 : preset === 'deep' ? 6 : 4);
-      emitProgress('performance', `[${modelId}] 开始流式首 Token / 单 Token 耗时基准测试 (${sampleCount} 轮)...`, {
-        model: modelId,
-      });
+      emitProgress(
+        'performance',
+        pickText(
+          locale,
+          `[${modelId}] 开始流式首 Token / 单 Token 耗时基准测试 (${sampleCount} 轮)...`,
+          `[${modelId}] Running streaming TTFT/TPOT benchmark (${sampleCount} samples)...`,
+        ),
+        { model: modelId },
+      );
       const perf = await runPerformanceBenchmark({
         baseUrl: config.baseUrl,
         apiKey: config.apiKey,
+        harness,
+        harnessBinaryPath: harnessPreflight?.binaryPath,
         model: modelId,
         format: primaryProtocol,
         samples: sampleCount,
@@ -406,7 +554,7 @@ export async function runFullAudit(
         onSample: (sample) =>
           emitProgress(
             'performance',
-            `[${modelId}] 压测样本 #${sample.index}/${sampleCount} (${sample.promptProfile}): TTFT=${sample.ttftMs ?? '-'}ms, TPOT=${sample.tpotMs ?? '-'}ms/tok, ${sample.tokensPerSecond ?? '-'} tok/s`,
+            `[${modelId}] #${sample.index}/${sampleCount} (${sample.promptProfile}): TTFT=${sample.ttftMs ?? '-'}ms, TPOT=${sample.tpotMs ?? '-'}ms/tok, ${sample.tokensPerSecond ?? '-'} tok/s`,
             { model: modelId, advance: true },
           ),
       });
@@ -417,7 +565,7 @@ export async function runFullAudit(
           module: 'performance',
           model: modelId,
           success: u.success,
-          pureText: (u.usage?.reasoningTokens ?? 0) === 0,
+          pureText: !isHarness && (u.usage?.reasoningTokens ?? 0) === 0,
           label: `perf.sample_${pi + 1}`,
           usage: u.usage,
         };
@@ -431,12 +579,19 @@ export async function runFullAudit(
     if (modules.stability && !callbacks.signal?.aborted) {
       emitProgress(
         'stability',
-        `[${modelId}] 开始 API 稳定性与并发压测 (${stabilityCfg.sequentialCount} 串行基线 + ${stabilityCfg.burstWaves}×${stabilityCfg.concurrency} 并发波)...`,
+        pickText(
+          locale,
+          `[${modelId}] 开始稳定性与并发压测 (${stabilityCfg.sequentialCount} 串行基线 + ${stabilityCfg.burstWaves}×${stabilityCfg.concurrency} 并发波)...`,
+          `[${modelId}] Running stability & burst stress test (${stabilityCfg.sequentialCount} seq + ${stabilityCfg.burstWaves}x${stabilityCfg.concurrency} burst)...`,
+        ),
         { model: modelId },
       );
       const stab = await runStabilityAudit({
         baseUrl: config.baseUrl,
         apiKey: config.apiKey,
+        harness,
+        harnessBinaryPath: harnessPreflight?.binaryPath,
+        locale,
         model: modelId,
         format: primaryProtocol,
         sequentialCount: stabilityCfg.sequentialCount,
@@ -449,7 +604,7 @@ export async function runFullAudit(
         onProbe: (probe, total) =>
           emitProgress(
             'stability',
-            `[${modelId}] 稳定性探针 ${probe.index}/${total} (${probe.phase === 'burst' ? `并发W${probe.wave}#${probe.slot}` : '串行基线'}): ${probe.ok ? `OK ${probe.totalMs}ms (TTFT ${probe.ttftMs ?? '-'}ms)` : `FAIL HTTP ${probe.httpStatus} ${probe.errorCategory ?? ''}`}`,
+            `[${modelId}] ${probe.index}/${total} (${probe.phase === 'burst' ? `W${probe.wave}#${probe.slot}` : 'SEQ'}): ${probe.ok ? `OK ${probe.totalMs}ms (TTFT ${probe.ttftMs ?? '-'}ms)` : `FAIL ${probe.httpStatus} ${probe.errorCategory ?? ''}`}`,
             { model: modelId, advance: true },
           ),
       });
@@ -460,7 +615,7 @@ export async function runFullAudit(
           module: 'stability',
           model: modelId,
           success: u.success,
-          pureText: (u.usage?.reasoningTokens ?? 0) === 0,
+          pureText: !isHarness && (u.usage?.reasoningTokens ?? 0) === 0,
           label: `stability.probe_${si + 1}`,
           usage: u.usage,
         };
@@ -474,12 +629,19 @@ export async function runFullAudit(
     if (modules.boundary && !callbacks.signal?.aborted) {
       emitProgress(
         'boundary',
-        `[${modelId}] 开始边界与极限场景测试 (超长上下文 ${contextTiers.map((n) => `${Math.round(n / 1000)}k`).join('/')}, 超时恢复, 截断信号, Unicode)...`,
+        pickText(
+          locale,
+          `[${modelId}] 开始边界与极限场景测试 (超长上下文 ${contextTiers.map((n) => `${Math.round(n / 1000)}k`).join('/')}, 超时恢复, Unicode)...`,
+          `[${modelId}] Running boundary suite (${contextTiers.map((n) => `${Math.round(n / 1000)}k`).join('/')} context, timeout recovery, Unicode)...`,
+        ),
         { model: modelId },
       );
       const bnd = await runBoundarySuite({
         baseUrl: config.baseUrl,
         apiKey: config.apiKey,
+        harness,
+        harnessBinaryPath: harnessPreflight?.binaryPath,
+        locale,
         model: modelId,
         format: primaryProtocol,
         contextTiers,
@@ -504,8 +666,10 @@ export async function runFullAudit(
     }
 
     // Aggregate protocol summary
-    const surfaces = protocolSurfacesResult?.surfaces ?? [];
-    const supportedSurfaces = protocolSurfacesResult?.supportedSurfaces ?? [];
+    const surfaces = harnessSuiteResult ? [harnessSuiteResult.surface] : protocolSurfacesResult?.surfaces ?? [];
+    const supportedSurfaces: ProtocolSurface[] = harnessSuiteResult
+      ? ['harness']
+      : protocolSurfacesResult?.supportedSurfaces ?? [];
     const totalProbes = surfaces.reduce((s, sf) => s + sf.total, 0);
     const passed = surfaces.reduce((s, sf) => s + sf.passed, 0);
     const failed = surfaces.reduce((s, sf) => s + sf.failed, 0);
@@ -523,13 +687,19 @@ export async function runFullAudit(
           ? 0
           : null;
 
-    const modelUsage = summarizeUsageLedger(modelLedger, modelId);
+    const resolvedModelId =
+      modelId === 'default' && authenticityReport?.forensics.reportedModelsObserved[0]
+        ? authenticityReport.forensics.reportedModelsObserved[0]
+        : modelId;
+    const resolvedFamily = resolvedModelId !== modelId ? inferModelFamily(resolvedModelId) : family;
+
+    const modelUsage = summarizeUsageLedger(modelLedger, resolvedModelId, locale);
     const providerFingerprint =
-      surfaces.length > 0 || auxiliaryProbes.length > 0
+      !isHarness && (surfaces.length > 0 || auxiliaryProbes.length > 0)
         ? analyzeProviderFingerprint({
-            baseUrl: config.baseUrl,
-            model: modelId,
-            family,
+            baseUrl: config.baseUrl!,
+            model: resolvedModelId,
+            family: resolvedFamily,
             discovery,
             auxiliaryProbes,
             surfaces,
@@ -537,9 +707,9 @@ export async function runFullAudit(
         : undefined;
 
     const partialReport: Omit<ModelAuditReport, 'overallScore' | 'overallGrade'> = {
-      model: modelId,
+      model: resolvedModelId,
       displayName: discoveredMeta?.displayName,
-      family,
+      family: resolvedFamily,
       primaryProtocol,
       startedAt: modelStartedAt,
       finishedAt: new Date().toISOString(),
@@ -572,11 +742,17 @@ export async function runFullAudit(
     });
   }
 
-  const sanitizedBaseUrl = normalizeBaseUrl(config.baseUrl).href.replace(/\/+$/, '');
+  const sanitizedBaseUrl = harness
+    ? `harness://${harness}`
+    : normalizeBaseUrl(config.baseUrl!).href.replace(/\/+$/, '');
   const finishedAt = new Date().toISOString();
   const report: AuditReport = {
     id: runId,
     schemaVersion: 'model-check.report.v1',
+    locale,
+    targetMode: isHarness ? 'harness' : 'api',
+    harness,
+    harnessPreflight,
     createdAt: startedAt,
     finishedAt,
     durationMs: Math.round(performance.now() - t0),
@@ -586,9 +762,16 @@ export async function runFullAudit(
     discovery,
     auxiliaryProbes,
     models: modelReports,
-    totalUsage: summarizeUsageLedger(globalLedger),
+    totalUsage: summarizeUsageLedger(globalLedger, undefined, locale),
   };
 
-  emitProgress('complete', `检测完成！总耗时 ${(report.durationMs / 1000).toFixed(1)}s，总消耗 ${report.totalUsage.totalTokens} tokens`);
+  emitProgress(
+    'complete',
+    pickText(
+      locale,
+      `检测完成！总耗时 ${(report.durationMs / 1000).toFixed(1)}s，总消耗 ${report.totalUsage.totalTokens} tokens`,
+      `Audit complete! Duration ${(report.durationMs / 1000).toFixed(1)}s, total usage ${report.totalUsage.totalTokens} tokens`,
+    ),
+  );
   return report;
 }

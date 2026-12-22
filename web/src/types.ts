@@ -1,5 +1,12 @@
 export type * from '../../src/core/types';
 
+export interface HarnessInstallStatus {
+  harness: 'claude' | 'agy' | 'codex';
+  displayName: string;
+  installed: boolean;
+  binaryPath: string | null;
+}
+
 export interface HistorySummaryRow {
   id: string;
   createdAt: string;

@@ -1,25 +1,41 @@
 import { useState } from 'react';
 import {
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Eye,
   EyeOff,
+  Globe,
   Loader2,
   Play,
   RefreshCw,
   Search,
   Square,
   SlidersHorizontal,
+  Terminal,
+  XCircle,
 } from 'lucide-react';
 import type {
   ApiFormat,
   AuditConfig,
   AuditPreset,
   DiscoveredModel,
+  HarnessInstallStatus,
+  HarnessName,
+  HarnessPreflightResult,
   ProtocolSurface,
+  ReportLocale,
 } from '../types';
 
 interface ConfigPanelProps {
+  targetMode: 'api' | 'harness';
+  onTargetModeChange: (mode: 'api' | 'harness') => void;
+  harness: HarnessName;
+  onHarnessChange: (h: HarnessName) => void;
+  installedHarnesses: HarnessInstallStatus[];
+  harnessPreflight?: HarnessPreflightResult;
+  reportLocale: 'auto' | ReportLocale;
+  onReportLocaleChange: (loc: 'auto' | ReportLocale) => void;
   baseUrl: string;
   apiKey: string;
   onBaseUrlChange: (v: string) => void;
@@ -36,6 +52,12 @@ interface ConfigPanelProps {
   collapsed: boolean;
   onToggleCollapse: () => void;
 }
+
+const HARNESS_OPTIONS: { id: HarnessName; name: string; desc: string }[] = [
+  { id: 'claude', name: 'Claude Code', desc: '本地 claude CLI (OAuth / 订阅认证)' },
+  { id: 'agy', name: 'Antigravity (AGY)', desc: '本地 agy CLI (Antigravity 账号认证)' },
+  { id: 'codex', name: 'OpenAI Codex', desc: '本地 codex CLI (ChatGPT / API 登录)' },
+];
 
 const ALL_SURFACES: { id: ProtocolSurface; label: string }[] = [
   { id: 'auxiliary', label: '发现/鉴权/伴随接口' },
@@ -118,19 +140,29 @@ export function ConfigPanel(props: ConfigPanelProps) {
     else setSurfaces([...surfaces, s]);
   };
 
+  const isHarnessMode = props.targetMode === 'harness';
+  const canStart = isHarnessMode
+    ? Boolean(props.harness)
+    : Boolean(props.baseUrl.trim() && props.apiKey.trim());
+
   const handleSubmit = () => {
-    if (!props.baseUrl.trim() || !props.apiKey.trim()) return;
+    if (!canStart) return;
     const models = [...props.selectedModels];
     if (customModel.trim() && !models.includes(customModel.trim())) {
       models.push(customModel.trim());
     }
     props.onStartAudit({
-      baseUrl: props.baseUrl.trim(),
-      apiKey: props.apiKey.trim(),
+      ...(isHarnessMode
+        ? { harness: props.harness }
+        : {
+            baseUrl: props.baseUrl.trim(),
+            apiKey: props.apiKey.trim(),
+            preferredProtocol,
+            protocolSurfaces: surfaces,
+          }),
+      locale: props.reportLocale === 'auto' ? undefined : props.reportLocale,
       models: models.length > 0 ? models : undefined,
       preset,
-      preferredProtocol,
-      protocolSurfaces: surfaces,
       benchmarkSamples,
       stability: {
         concurrency: stabilityConcurrency,
@@ -166,9 +198,9 @@ export function ConfigPanel(props: ConfigPanelProps) {
       >
         <div className="flex items-center gap-3 min-w-0">
           <span className="text-sm font-semibold">目标接入点与检测配置</span>
-          {props.collapsed && props.baseUrl && (
+          {props.collapsed && (isHarnessMode || props.baseUrl) && (
             <span className="text-xs font-mono text-slate-400 truncate max-w-md">
-              {props.baseUrl} · {props.selectedModels.length > 0 ? props.selectedModels.join(', ') : '自动选模'} · {preset}
+              {isHarnessMode ? `harness://${props.harness}` : props.baseUrl} · {props.selectedModels.length > 0 ? props.selectedModels.join(', ') : '自动选模'} · {preset}
             </span>
           )}
         </div>
@@ -179,51 +211,168 @@ export function ConfigPanel(props: ConfigPanelProps) {
 
       {!props.collapsed && (
         <div className="p-5 space-y-5">
-          {/* Base URL + API Key */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <div className="lg:col-span-6 space-y-1.5">
-              <label className="text-xs font-medium text-slate-400">API Base URL</label>
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={props.baseUrl}
-                  onChange={(e) => props.onBaseUrlChange(e.target.value)}
-                  placeholder="https://api.example.com 或 https://gateway.example.com/api"
-                  className="flex-1 h-9 px-3 rounded-lg mc-subtle text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                />
-                <button
-                  type="button"
-                  disabled={props.discovering || !props.baseUrl.trim() || !props.apiKey.trim()}
-                  onClick={props.onDiscover}
-                  className="h-9 px-3 rounded-lg border border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap cursor-pointer"
-                >
-                  {props.discovering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                  拉取模型列表
-                </button>
-              </div>
+          {/* Input Mode Switcher + Language */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex rounded-lg p-0.5 mc-subtle">
+              <button
+                type="button"
+                onClick={() => props.onTargetModeChange('api')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+                  !isHarnessMode ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                HTTP API (Base URL + Key)
+              </button>
+              <button
+                type="button"
+                onClick={() => props.onTargetModeChange('harness')}
+                className={`px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 transition cursor-pointer ${
+                  isHarnessMode ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Terminal className="w-3.5 h-3.5" />
+                本地 Harness (Claude / AGY / Codex)
+              </button>
             </div>
 
-            <div className="lg:col-span-6 space-y-1.5">
-              <label className="text-xs font-medium text-slate-400">API Key（仅在内存用于本次探测，不落盘）</label>
-              <div className="relative">
-                <input
-                  type={showKey ? 'text' : 'password'}
-                  value={props.apiKey}
-                  onChange={(e) => props.onApiKeyChange(e.target.value)}
-                  placeholder="sk-..."
-                  className="w-full h-9 pl-3 pr-9 rounded-lg mc-subtle text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                />
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-400">报告语言:</span>
+              <select
+                value={props.reportLocale}
+                onChange={(e) => props.onReportLocaleChange(e.target.value as 'auto' | ReportLocale)}
+                className="mc-subtle rounded-md px-2.5 py-1 text-xs font-mono focus:outline-none focus:ring-1 focus:ring-blue-500"
+              >
+                <option value="auto">Auto (跟随本机系统语言)</option>
+                <option value="zh">中文 (zh)</option>
+                <option value="en">English (en)</option>
+              </select>
+            </div>
+          </div>
+
+          {isHarnessMode ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {HARNESS_OPTIONS.map((opt) => {
+                  const status = props.installedHarnesses.find((x) => x.harness === opt.id);
+                  const active = props.harness === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => props.onHarnessChange(opt.id)}
+                      className={`text-left p-3.5 rounded-lg border transition cursor-pointer ${
+                        active
+                          ? 'border-blue-500 bg-blue-500/12'
+                          : 'border-slate-700/80 bg-slate-900/40 hover:border-slate-600'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">{opt.name}</span>
+                        <span
+                          className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+                            status?.installed
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : status
+                                ? 'bg-rose-500/15 text-rose-400'
+                                : 'bg-slate-800 text-slate-400'
+                          }`}
+                        >
+                          {status?.installed ? '已安装' : status ? '未检测到' : opt.id}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-1">{opt.desc}</div>
+                      {status?.binaryPath && (
+                        <div className="text-[10px] font-mono text-slate-500 mt-1.5 truncate" title={status.binaryPath}>
+                          {status.binaryPath}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 mc-subtle rounded-lg px-3.5 py-2.5">
+                <div className="text-xs text-slate-300 flex items-center gap-2 min-w-0">
+                  {props.harnessPreflight && props.harnessPreflight.harness === props.harness ? (
+                    props.harnessPreflight.authenticated ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <span className="truncate text-emerald-300">
+                          预检通过：{props.harnessPreflight.authDetail}
+                          {props.harnessPreflight.version ? ` (${props.harnessPreflight.version})` : ''}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <XCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                        <span className="truncate text-rose-300">{props.harnessPreflight.error || props.harnessPreflight.authDetail}</span>
+                      </>
+                    )
+                  ) : (
+                    <span className="text-slate-400">
+                      启动任务时会立即执行本地认证环境预检，未登录将第一时间失败中止。
+                    </span>
+                  )}
+                </div>
                 <button
                   type="button"
-                  onClick={() => setShowKey((s) => !s)}
-                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-200"
-                  title={showKey ? '隐藏密钥' : '显示密钥'}
+                  disabled={props.discovering}
+                  onClick={props.onDiscover}
+                  className="h-8 px-3 rounded-lg border border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap cursor-pointer"
                 >
-                  {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  {props.discovering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                  预检认证并拉取模型
                 </button>
               </div>
             </div>
-          </div>
+          ) : (
+            /* Base URL + API Key */
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-6 space-y-1.5">
+                <label className="text-xs font-medium text-slate-400">API Base URL</label>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={props.baseUrl}
+                    onChange={(e) => props.onBaseUrlChange(e.target.value)}
+                    placeholder="https://api.example.com 或 https://gateway.example.com/api"
+                    className="flex-1 h-9 px-3 rounded-lg mc-subtle text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                  />
+                  <button
+                    type="button"
+                    disabled={props.discovering || !props.baseUrl.trim() || !props.apiKey.trim()}
+                    onClick={props.onDiscover}
+                    className="h-9 px-3 rounded-lg border border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                  >
+                    {props.discovering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                    拉取模型列表
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 space-y-1.5">
+                <label className="text-xs font-medium text-slate-400">API Key（仅在内存用于本次探测，不落盘）</label>
+                <div className="relative">
+                  <input
+                    type={showKey ? 'text' : 'password'}
+                    value={props.apiKey}
+                    onChange={(e) => props.onApiKeyChange(e.target.value)}
+                    placeholder="sk-..."
+                    className="w-full h-9 pl-3 pr-9 rounded-lg mc-subtle text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowKey((s) => !s)}
+                    className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-200"
+                    title={showKey ? '隐藏密钥' : '显示密钥'}
+                  >
+                    {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
 
           {props.discoverError && (
             <div className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
@@ -372,12 +521,12 @@ export function ConfigPanel(props: ConfigPanelProps) {
               ) : (
                 <button
                   type="button"
-                  disabled={!props.baseUrl.trim() || !props.apiKey.trim()}
+                  disabled={!canStart}
                   onClick={handleSubmit}
                   className="h-9 px-5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
-                  开始全面质量检测
+                  {isHarnessMode ? `通过 ${props.harness} 开始检测` : '开始全面质量检测'}
                 </button>
               )}
             </div>

@@ -1,11 +1,16 @@
+export type ReportLocale = 'zh' | 'en';
+
+export type HarnessName = 'claude' | 'agy' | 'codex';
+
 export type ProtocolSurface =
   | 'auxiliary'
   | 'openai_chat'
   | 'openai_responses'
   | 'anthropic_messages'
-  | 'gemini_native';
+  | 'gemini_native'
+  | 'harness';
 
-export type ApiFormat = 'openai' | 'responses' | 'anthropic' | 'gemini';
+export type ApiFormat = 'openai' | 'responses' | 'anthropic' | 'gemini' | 'harness';
 
 export type ProbeStatus =
   | 'pass'
@@ -26,10 +31,28 @@ export type AuthenticityVerdict =
 
 export type AuditPreset = 'quick' | 'standard' | 'deep';
 
+export interface HarnessPreflightResult {
+  harness: HarnessName;
+  displayName: string;
+  binaryPath: string;
+  version?: string;
+  authenticated: boolean;
+  authMethod?: string;
+  authDetail: string;
+  provider?: string;
+  checkedAt: string;
+  latencyMs: number;
+  error?: string;
+}
+
 export interface AuditConfig {
-  baseUrl: string;
-  apiKey: string;
-  /** Target model(s) to audit. If empty, auto-selects from discovered models (or fails if discovery returns none). */
+  baseUrl?: string;
+  apiKey?: string;
+  /** Optional local CLI harness target ('claude' | 'agy' | 'codex') instead of direct Base URL + API Key. */
+  harness?: HarnessName;
+  /** Report language ('zh' | 'en' | 'auto'). Defaults to auto-detect from local OS/environment language. */
+  locale?: ReportLocale | 'auto';
+  /** Target model(s) to audit. If empty, auto-selects from discovered models (or harness default). */
   models?: string[];
   /** Explicit preferred protocol for fingerprinting/benchmark/intelligence; 'auto' detects best working protocol per model. */
   preferredProtocol?: 'auto' | ApiFormat;
@@ -100,7 +123,7 @@ export interface DiscoveredModel {
 export interface ModelDiscoveryResult {
   status: ProbeStatus;
   endpointUrl: string;
-  authModeUsed: 'bearer' | 'x-api-key' | 'x-goog-api-key';
+  authModeUsed: 'bearer' | 'x-api-key' | 'x-goog-api-key' | 'harness';
   httpStatus: number;
   latencyMs: number;
   models: DiscoveredModel[];
@@ -749,6 +772,10 @@ export interface ModelAuditReport {
 export interface AuditReport {
   id: string;
   schemaVersion: 'model-check.report.v1';
+  locale?: ReportLocale;
+  targetMode?: 'api' | 'harness';
+  harness?: HarnessName;
+  harnessPreflight?: HarnessPreflightResult;
   createdAt: string;
   finishedAt: string;
   durationMs: number;

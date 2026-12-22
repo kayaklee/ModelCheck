@@ -1,5 +1,5 @@
 import type { AuditReport, AuthenticityVerdict, ModelAuditReport, ProbeStatus, StabilityVerdict } from './types.js';
-import { formatInteractiveHtmlReport } from './html-reporter.js';
+import { formatInteractiveHtmlReport, type HtmlReportOptions } from './html-reporter.js';
 
 const ANSI = {
   reset: '\x1b[0m',
@@ -502,6 +502,6 @@ function formatModelMarkdown(m: ModelAuditReport): string[] {
   return md;
 }
 
-export function formatHtmlReport(report: AuditReport): string {
-  return formatInteractiveHtmlReport(report);
+export function formatHtmlReport(report: AuditReport, options?: HtmlReportOptions): string {
+  return formatInteractiveHtmlReport(report, options);
 }

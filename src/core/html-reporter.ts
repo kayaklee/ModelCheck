@@ -1,4 +1,11 @@
+import { detectSystemLocale, type ReportLocale } from './locale.js';
 import type { AuditReport } from './types.js';
+
+export interface HtmlReportOptions {
+  locale?: ReportLocale;
+  /** When true, renders the report fully expanded and formatted for A4 portrait PDF printing. */
+  printMode?: boolean;
+}
 
 function escapeHtml(s: string): string {
   return s
@@ -7,6 +14,10 @@ function escapeHtml(s: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+function escapeCssString(s: string): string {
+  return s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ');
 }
 
 function safeJsonForScript(obj: unknown): string {
@@ -19,27 +30,33 @@ function safeJsonForScript(obj: unknown): string {
 }
 
 /**
- * Generates a completely self-contained, zero-CDN, offline-ready interactive HTML report.
- * Structure:
- *  - Executive summary header & KPI cards + aggregated risk callouts
- *  - Sortable, filterable multi-model summary comparison table (click any row to smooth-scroll to details)
- *  - Collapsible Gateway Discovery catalog & Auxiliary probe evidence
- *  - Per-model deep-dive cards with 5 interactive tabs (Authenticity, Protocol Matrix w/ expandable evidence,
- *    API Stability & Concurrency Burst SVG timeline, TTFT/TPOT/TPS SVG charts, Usage & Cost SVG breakdown)
+ * Generates a self-contained, zero-CDN interactive HTML report with full zh/en localization
+ * and a dedicated A4 print-layout mode (`printMode: true`) where all tabs, collapsible blocks,
+ * and assertions are expanded cleanly for PDF generation.
  */
-export function formatInteractiveHtmlReport(report: AuditReport): string {
+export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlReportOptions = {}): string {
+  const locale: ReportLocale = options.locale ?? report.locale ?? detectSystemLocale();
+  const printMode = Boolean(options.printMode);
   const titleModels =
     report.models.length === 1
       ? report.models[0].model
-      : `${report.models.length} Models`;
+      : locale === 'zh'
+        ? `${report.models.length} 个模型`
+        : `${report.models.length} Models`;
   const embeddedData = safeJsonForScript(report);
+  const docTitle =
+    locale === 'zh'
+      ? `ModelCheck 审计报告 · ${titleModels} (${report.id})`
+      : `ModelCheck Audit Report · ${titleModels} (${report.id})`;
+  const printHeaderLeft = locale === 'zh' ? 'ModelCheck · 大模型全维度质量审计报告' : 'ModelCheck · LLM Quality & Authenticity Audit Report';
+  const printFooterLeft = `${report.baseUrl} · Run ${report.id}`;
 
   return `<!doctype html>
-<html lang="zh-CN" data-theme="light">
+<html lang="${locale === 'zh' ? 'zh-CN' : 'en'}" data-theme="light" data-locale="${locale}" data-print-mode="${printMode ? '1' : '0'}">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Model-Check 交互式审计报告 · ${escapeHtml(titleModels)} (${escapeHtml(report.id)})</title>
+<title>${escapeHtml(docTitle)}</title>
 <style>
   :root {
     --bg: #080c14;
@@ -67,7 +84,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     --shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
     --radius: 12px;
     --mono: ui-monospace, SFMono-Regular, 'JetBrains Mono', Menlo, Monaco, Consolas, monospace;
-    --sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', sans-serif;
+    --sans: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   }
   [data-theme="light"] {
     --bg: #f4f7fb;
@@ -179,6 +196,11 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
   .section-title { font-size: 16px; font-weight: 700; margin: 0; display: flex; align-items: center; gap: 8px; }
 
+  /* Print-only cover masthead */
+  .print-masthead {
+    display: none;
+  }
+
   /* KPI Grid */
   .kpi-grid {
     display: grid;
@@ -248,7 +270,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   /* Tables */
   .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; }
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
+  th, td { padding: 9px 11px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: middle; }
   tbody tr:last-child td { border-bottom: none; }
   th {
     background: var(--surface-2); color: var(--muted); font-weight: 600; font-size: 11.5px;
@@ -306,7 +328,10 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   .tab-panel.active { display: block; }
   .model-card.expand-all .tab-panel { display: block; border-top: 1px solid var(--border); }
   .model-card.expand-all .tab-panel:first-of-type { border-top: none; }
-  .panel-banner-title { display: none; font-size: 14px; font-weight: 700; margin: 0 0 14px; color: var(--accent); }
+  .panel-banner-title {
+    display: none; font-size: 13.5px; font-weight: 700; margin: 0 0 12px;
+    color: var(--accent); border-left: 3.5px solid var(--accent); padding-left: 9px;
+  }
   .model-card.expand-all .panel-banner-title { display: block; }
 
   /* Grid helpers inside panels */
@@ -329,7 +354,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   .probe-detail-row { display: none; background: var(--surface-2); }
   .probe-detail-row.open { display: table-row; }
   .evidence-box { padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }
-  .assertion-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 8px; }
+  .assertion-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; }
   .assertion-item {
     border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--surface);
     font-size: 11.5px;
@@ -388,10 +413,295 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     .bar-row { grid-template-columns: 125px 1fr 62px; }
     .grid-2 { grid-template-columns: 1fr; }
   }
+
+  /* ==================== A4 EDITORIAL PRINT / PDF LAYOUT ==================== */
+  @page {
+    size: A4 portrait;
+    margin: 15mm 11mm 16mm 11mm;
+    @top-left {
+      content: "${escapeCssString(printHeaderLeft)}";
+      font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Segoe UI', sans-serif;
+      font-size: 7.5pt;
+      color: #64748b;
+    }
+    @top-right {
+      content: "${escapeCssString(report.id)}";
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 7.5pt;
+      color: #64748b;
+    }
+    @bottom-left {
+      content: "${escapeCssString(printFooterLeft)}";
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 7.5pt;
+      color: #64748b;
+    }
+    @bottom-right {
+      content: counter(page) " / " counter(pages);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 8pt;
+      font-weight: 600;
+      color: #334155;
+    }
+  }
+  @page :first {
+    margin-top: 12mm;
+    @top-left { content: none; }
+    @top-right { content: none; }
+  }
+
+  html[data-print-mode="1"],
+  html[data-print-mode="1"] body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-size: 9pt !important;
+    line-height: 1.45 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  html[data-print-mode="1"] .topbar,
+  html[data-print-mode="1"] #back-to-top,
+  html[data-print-mode="1"] #mc-tooltip,
+  html[data-print-mode="1"] .toolbar,
+  html[data-print-mode="1"] .tabs-bar,
+  html[data-print-mode="1"] .no-print,
+  html[data-print-mode="1"] .filter-group,
+  html[data-print-mode="1"] .search-input,
+  html[data-print-mode="1"] .jump-col {
+    display: none !important;
+  }
+  html[data-print-mode="1"] .print-masthead {
+    display: flex !important;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 14px 18px;
+    margin-bottom: 14px;
+    border-radius: 10px;
+    background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 65%, #0369a1 100%) !important;
+    color: #ffffff !important;
+  }
+  html[data-print-mode="1"] .container {
+    max-width: 100% !important;
+    padding: 0 !important;
+  }
+  html[data-print-mode="1"] .section {
+    margin-bottom: 14px !important;
+  }
+  html[data-print-mode="1"] .card {
+    box-shadow: none !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 8px !important;
+    padding: 12px 14px !important;
+    background: #ffffff !important;
+  }
+  html[data-print-mode="1"] .subcard {
+    padding: 9px 11px !important;
+    border-radius: 7px !important;
+    border: 1px solid #dde4f0 !important;
+    background: #f8fafd !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  html[data-print-mode="1"] .kpi-grid {
+    grid-template-columns: repeat(3, 1fr) !important;
+    gap: 8px !important;
+    margin-bottom: 12px !important;
+  }
+  html[data-print-mode="1"] .kpi-card {
+    padding: 9px 11px !important;
+    border-radius: 7px !important;
+    border: 1px solid #dde4f0 !important;
+    background: #f8fafd !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  html[data-print-mode="1"] .kpi-label { font-size: 7.5pt !important; }
+  html[data-print-mode="1"] .kpi-val { font-size: 14pt !important; margin: 2px 0 !important; }
+  html[data-print-mode="1"] .kpi-sub { font-size: 7.5pt !important; }
+
+  html[data-print-mode="1"] .grid-4 {
+    grid-template-columns: repeat(4, 1fr) !important;
+    gap: 8px !important;
+  }
+  html[data-print-mode="1"] .grid-3 {
+    grid-template-columns: repeat(3, 1fr) !important;
+    gap: 8px !important;
+  }
+  html[data-print-mode="1"] .grid-2 {
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 10px !important;
+  }
+  html[data-print-mode="1"] .grid-2.print-stack {
+    grid-template-columns: 1fr !important;
+    gap: 10px !important;
+  }
+  html[data-print-mode="1"] #model-summary-section > .card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  html[data-print-mode="1"] .section-head {
+    break-after: avoid !important;
+    page-break-after: avoid !important;
+    margin-bottom: 8px !important;
+  }
+  html[data-print-mode="1"] .stack { gap: 10px !important; }
+
+  html[data-print-mode="1"] .model-card {
+    box-shadow: none !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 8px !important;
+    margin-bottom: 16px !important;
+    overflow: visible !important;
+    break-before: page;
+    page-break-before: always;
+  }
+  html[data-print-mode="1"] .model-header {
+    padding: 12px 14px !important;
+    break-inside: avoid;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  html[data-print-mode="1"] .model-title { font-size: 13.5pt !important; }
+  html[data-print-mode="1"] .model-meta { font-size: 8pt !important; }
+  html[data-print-mode="1"] .model-card .tab-panel {
+    display: block !important;
+    padding: 11px 14px !important;
+    border-top: 1px solid #cbd5e1 !important;
+  }
+  html[data-print-mode="1"] .model-card .tab-panel:first-of-type { border-top: none !important; }
+  html[data-print-mode="1"] .panel-banner-title {
+    display: block !important;
+    font-size: 10.5pt !important;
+    margin: 0 0 8px !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  html[data-print-mode="1"] .table-wrap {
+    overflow: visible !important;
+    border-radius: 6px !important;
+    border: 1px solid #cbd5e1 !important;
+  }
+  html[data-print-mode="1"] table {
+    width: 100% !important;
+    font-size: 7.8pt !important;
+    border-collapse: collapse !important;
+  }
+  html[data-print-mode="1"] thead { display: table-header-group !important; }
+  html[data-print-mode="1"] tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  html[data-print-mode="1"] th,
+  html[data-print-mode="1"] td {
+    padding: 5px 6px !important;
+    word-break: normal !important;
+    overflow-wrap: break-word !important;
+  }
+  html[data-print-mode="1"] th {
+    font-size: 7.4pt !important;
+    white-space: nowrap !important;
+    word-break: keep-all !important;
+  }
+  html[data-print-mode="1"] td.nowrap,
+  html[data-print-mode="1"] td.right.mono,
+  html[data-print-mode="1"] td.mono.right,
+  html[data-print-mode="1"] .nowrap {
+    white-space: nowrap !important;
+    word-break: keep-all !important;
+    overflow-wrap: normal !important;
+  }
+  html[data-print-mode="1"] .summary-table th {
+    white-space: normal !important;
+    word-break: keep-all !important;
+  }
+  html[data-print-mode="1"] .pill {
+    font-size: 7pt !important;
+    padding: 1.5px 6px !important;
+    white-space: nowrap !important;
+  }
+  html[data-print-mode="1"] .grade-badge {
+    font-size: 8.5pt !important;
+    padding: 2px 7px !important;
+    white-space: nowrap !important;
+  }
+  html[data-print-mode="1"] .pdot {
+    font-size: 6.8pt !important;
+    padding: 1px 4px !important;
+    white-space: nowrap !important;
+  }
+  html[data-print-mode="1"] .evidence-box .mono,
+  html[data-print-mode="1"] .assertion-item .mono {
+    overflow-wrap: anywhere !important;
+  }
+  html[data-print-mode="1"] .bar-row { grid-template-columns: 130px 1fr 56px !important; gap: 6px !important; font-size: 7.8pt !important; margin: 4px 0 !important; }
+  html[data-print-mode="1"] .chart-box {
+    padding: 10px 12px !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  html[data-print-mode="1"] .svg-chart { max-height: 175px !important; }
+  html[data-print-mode="1"] details.mc-details {
+    overflow: visible !important;
+    border: 1px solid #cbd5e1 !important;
+    border-radius: 7px !important;
+  }
+  html[data-print-mode="1"] details.mc-details > summary {
+    padding: 8px 11px !important;
+    font-size: 9pt !important;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  html[data-print-mode="1"] .details-body { padding: 10px 11px !important; }
+  html[data-print-mode="1"] .probe-detail-row.print-open {
+    display: table-row !important;
+  }
+  html[data-print-mode="1"] .evidence-box {
+    padding: 8px 10px !important;
+    gap: 6px !important;
+  }
+  html[data-print-mode="1"] .assertion-grid {
+    grid-template-columns: repeat(3, 1fr) !important;
+    gap: 5px !important;
+  }
+  html[data-print-mode="1"] .assertion-item {
+    padding: 5px 7px !important;
+    font-size: 7.3pt !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  html[data-print-mode="1"] pre.code-pre {
+    max-height: none !important;
+    font-size: 7pt !important;
+    padding: 6px 8px !important;
+    background: #f1f5f9 !important;
+  }
+  html[data-print-mode="1"] .callout {
+    padding: 7px 10px !important;
+    font-size: 8pt !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  html[data-print-mode="1"] #detailed-reports > .section-head {
+    display: none !important;
+  }
+
   @media print {
-    .topbar, #back-to-top, .toolbar, .tabs-bar { display: none !important; }
-    .model-card .tab-panel { display: block !important; border-top: 1px solid #ccc; }
-    body { background: #fff; color: #000; }
+    body {
+      background: #ffffff !important;
+      color: #0f172a !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    .topbar, #back-to-top, #mc-tooltip, .toolbar, .tabs-bar, .no-print, .filter-group, .search-input, .jump-col {
+      display: none !important;
+    }
+    .model-card .tab-panel { display: block !important; border-top: 1px solid #cbd5e1 !important; }
+    .panel-banner-title { display: block !important; }
+    .probe-detail-row.print-open { display: table-row !important; }
+    .table-wrap { overflow: visible !important; }
+    thead { display: table-header-group !important; }
+    tr, .kpi-card, .subcard, .chart-box, .callout { break-inside: avoid; page-break-inside: avoid; }
   }
 </style>
 </head>
@@ -403,28 +713,21 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     <div class="brand">
       <div class="brand-icon">MC</div>
       <div>
-        <div class="brand-title">Model-Check · 大模型全维度质量审计报告</div>
+        <div class="brand-title" id="brand-title"></div>
         <div class="brand-sub mono" id="top-meta-line">${escapeHtml(report.baseUrl)} · ${escapeHtml(report.id)} · ${escapeHtml(report.preset)}</div>
       </div>
     </div>
-    <nav class="nav-pills">
-      <a class="btn btn-sm" href="#top-summary">总览摘要</a>
-      <a class="btn btn-sm" href="#model-summary-section">模型对比表</a>
-      <a class="btn btn-sm" href="#gateway-global">网关目录与公共接口</a>
-      <a class="btn btn-sm" href="#detailed-reports">各模型详情</a>
-      <button type="button" class="btn btn-sm" id="btn-expand-all">展开全部视图</button>
-      <button type="button" class="btn btn-sm" id="btn-theme">🌙 深色模式</button>
-    </nav>
+    <nav class="nav-pills" id="top-nav-pills"></nav>
   </div>
 </header>
 
 <main class="container" id="app-root">
   <noscript>
-    <div class="card">请启用 JavaScript 以浏览交互式 Model-Check 审计报告。</div>
+    <div class="card">${locale === 'zh' ? '请启用 JavaScript 以浏览交互式 ModelCheck 审计报告。' : 'Please enable JavaScript to view the interactive ModelCheck audit report.'}</div>
   </noscript>
 </main>
 
-<button type="button" id="back-to-top" title="返回顶部汇总表">↑ 返回汇总表</button>
+<button type="button" id="back-to-top"></button>
 
 <script id="mc-report-data" type="application/json">${embeddedData}</script>
 <script>
@@ -434,22 +737,617 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   const report = JSON.parse(document.getElementById('mc-report-data').textContent);
   const root = document.getElementById('app-root');
   const tooltip = document.getElementById('mc-tooltip');
+  const PRINT_MODE = document.documentElement.getAttribute('data-print-mode') === '1';
+  let LANG = document.documentElement.getAttribute('data-locale') === 'en' ? 'en' : 'zh';
 
-  const VERDICT_META = {
-    verified_authentic: { label: '高度可信 · 真模型无掺水', cls: 'pill-ok' },
-    likely_authentic: { label: '大概率真实模型', cls: 'pill-ok' },
-    suspected_mismatch: { label: '疑似不一致 / 存在降智风险', cls: 'pill-warn' },
-    likely_spoofed: { label: '高度疑似套壳 / 冒充模型', cls: 'pill-fail' },
-    uncertain: { label: '证据不足 / 结论待定', cls: 'pill-muted' },
-    unregistered: { label: '指纹库未收录 (仅协议与能力检验)', cls: 'pill-accent' },
-    not_run: { label: '未执行', cls: 'pill-muted' },
+  const I18N = {
+    zh: {
+      brandTitle: 'ModelCheck · 大模型全维度质量审计报告',
+      navOverview: '总览摘要',
+      navTable: '模型对比表',
+      navGateway: '目录与公共接口',
+      navDetails: '各模型详情',
+      expandAll: '展开全部视图',
+      collapseTabs: '恢复标签视图',
+      darkMode: '🌙 深色模式',
+      lightMode: '🌓 浅色模式',
+      langToggle: '🌐 English',
+      backTop: '↑ 返回汇总表',
+      execTitle: '全维度模型质量审计总览',
+      targetEndpoint: '目标接口',
+      targetHarness: '本地 Harness',
+      preset: '预设',
+      duration: '耗时',
+      generatedAt: '生成时间',
+      harnessEnvTitle: '本地 Harness 环境与登录认证预检',
+      harnessAuthOk: '已登录认证',
+      harnessAuthFail: '未认证',
+      kpiModels: '审计模型数',
+      kpiDiscovered: '已发现',
+      kpiModelsSub: '覆盖真伪指纹 · 协议 · 性能 · 稳定性',
+      kpiAuth: '模型真实性验证',
+      kpiAuthOkSub: '未检出掺水或套壳异常',
+      kpiAuthWarnSub: '个模型疑似异常',
+      kpiCompat: '平均协议兼容分',
+      kpiCompatSub: '跨 OpenAI / Responses / Anthropic / Gemini / Harness',
+      kpiSla: 'API 稳定性 SLA',
+      kpiStabScore: '平均稳定性得分',
+      notRun: '未运行',
+      notEnabled: '未启用',
+      kpiPerf: '最佳流式性能',
+      kpiFastestTtft: '最快 TTFT',
+      kpiPeak: '峰值',
+      kpiUsage: '本次总用量与估算费用',
+      unpriced: '部分模型未定价',
+      jumpLocate: '定位 ↓',
+      allClear: '所有已测模型未发现高危真实性异常、严重协议故障或明显稳定性问题。',
+      summaryTitle: '模型汇总对比表',
+      modelsUnit: '模型',
+      summaryHint: '点击任意行或「查看详情 ↓」可平滑跳转至下方对应模型的深度审计面板；点击表头可排序。',
+      searchPlaceholder: '筛选模型 ID 或家族...',
+      filterAll: '全部',
+      filterAuthentic: '真模型可信',
+      filterStable: 'API 稳定',
+      filterIssues: '存在告警 / 失败',
+      colModel: '模型 ID',
+      colGrade: '综合评级',
+      colAuth: '真实性与防降智',
+      colProto: '多协议 / 能力兼容',
+      colSla: 'API 稳定性 (SLA)',
+      colPerf: '首 Token / 单 Token / 吞吐',
+      colUsage: '用量与费用',
+      colJump: '跳转',
+      noMatch: '没有匹配当前筛选条件的模型。',
+      mainProto: '主协议',
+      antiDegShort: '防降智',
+      suspected: '疑似',
+      silentDropBadge: '🚨 静默丢图/附件',
+      burstDegrade: '并发退化',
+      stall: '卡顿',
+      fails: '失败',
+      scoreSuffix: '分',
+      viewDetails: '查看详情 ↓',
+      expected: '期望',
+      actual: '实际',
+      reqPayload: '请求报文 (已脱敏)',
+      resExcerpt: '响应摘录',
+      catalogTitle: '发现的模型目录',
+      clickExpand: '点击展开 / 折叠 ▾',
+      discoveredModelsFmt: '发现 {n} 个模型',
+      catalogSearch: '搜索目录中的模型 ID / 名称 / 家族...',
+      colDisplayName: '显示名称',
+      colFamily: '家族',
+      colBank: '指纹库',
+      colExpectedClass: '预期归类',
+      colRunStatus: '本次状态',
+      inBank: '已收录',
+      notInBank: '未收录',
+      auditedJump: '已测 · 跳转 ↓',
+      notSelected: '未选测',
+      auxTitle: '网关公共接口与鉴权边界探测',
+      clickRaw: '点击展开查看原始请求/响应 ▾',
+      colProbe: '探针',
+      colStatus: '状态',
+      colLatency: '耗时',
+      colDiag: '诊断摘要',
+      detailedTitle: '各模型深度审计报告',
+      familyLabel: '家族',
+      auditDuration: '审计耗时',
+      totalConsumed: '总消耗',
+      cardExpand: '全部展开',
+      cardRestore: '恢复标签页',
+      tabAuth: '🔍 真实性与防降智',
+      tabProto: '🧩 协议与能力矩阵',
+      tabStab: '⚡ 稳定性与并发压测',
+      tabBoundary: '🧱 边界与长上下文',
+      tabPerf: '⏱ 首 Token / 单 Token 性能',
+      tabUsage: '⚖️ 用量统计与对账',
+      sec1: '一、真实性与防降智分析',
+      sec2: '二、协议 / 能力兼容矩阵 · 供应商特征画像 · 跨协议多模态防丢图',
+      sec3: '三、API 稳定性与并发压测',
+      sec4: '四、极限边界与超长上下文防截断',
+      sec5: '五、流式首 Token / 单 Token 性能',
+      sec6: '六、用量统计与本地自计双向对账',
+      authDisabled: '本次审计未启用真实性与防降智检测模块。',
+      auth4Layer: '4 维交叉真实性判定',
+      confidenceIndex: '综合可信指数',
+      layer1Title: 'Layer 1 · Dubias 84 模型行为指纹',
+      expectedClass: '预期类',
+      validSamples: '有效样本',
+      mtOpenSetTitle: 'ModelTrace v6 开集检验 (22 模型库)',
+      unknownProb: '未知/库外概率',
+      layer2Title: 'Layer 2 · 自适应贝叶斯分词器探针',
+      tokResult: '识别结果',
+      proprietaryTok: '专有/非开源分词器',
+      tokBaseline: '首尾基线 Token',
+      tokDrift: '基线漂移',
+      tokStable: '(稳定)',
+      tokOverhead: '估算隐式系统提示注入开销',
+      tokSkippedHint: '标准/深度 HTTP API 模式下运行以检测真实分词器与隐藏 Prompt 开销（本地 Harness 模式自动跳过）。',
+      layer3Title: 'Layer 3 · 协议与密码学签名取证',
+      echoedModel: '回传模型 ID',
+      consistent: '一致',
+      differs: '存在差异',
+      sigForensics: 'Thinking 签名篡改取证',
+      thinkingReplay: 'Thinking 回放计量',
+      bufferingAlerts: '代理伪流式缓冲告警',
+      timesUnit: '次',
+      layer4Title: 'Layer 4 · 确定性防降智能力体检 (程序化判分)',
+      colTask: '评测任务',
+      colScore: '得分',
+      colReasoning: '思考链',
+      hasReasoning: '含思考',
+      modelOutputExcerpt: '模型输出节选',
+      protoDisabled: '本次审计未启用协议/能力兼容检测模块。',
+      providerFpTitle: '🌐 上游供应商协议特征画像',
+      expandMoreProviders: '展开其余 {n} 个供应商画像（共 {t} 项） ▾',
+      mmTitle: '◈ 跨协议多模态与附件矩阵 (防 HTTP 200 静默丢图)',
+      mmSilentDrop: '检出静默丢附件!',
+      mmInconsistent: '跨协议能力不一致',
+      mmClean: '无静默丢图',
+      mmPass: 'PASS 真实识别',
+      mmSilentPill: '🚨 200 静默丢附件',
+      mmUnsup: '显式不支持(4xx)',
+      mmSkip: '未测',
+      colSurface: '协议面',
+      colSingleOcr: '单图 OCR',
+      colMultiImg: '多图顺序',
+      colPdf: 'PDF 附件',
+      unsupported: '不支持',
+      allProbes: '全部探针',
+      onlyFail: '仅看 FAIL',
+      onlyWarn: '仅看 WARN',
+      onlyPass: '仅看 PASS',
+      onlyUnsup: '不支持 / 跳过',
+      colCategory: '类别',
+      stabDisabled: '本次审计未启用稳定性与并发压测模块。',
+      stabTitle: 'API 稳定性与并发压测评估',
+      protoLabel: '协议',
+      seqWord: '串行',
+      burstWord: '并发',
+      stabClean: '✓ 串行与并发波次均保持高可用，未触发 429 限流、5xx 故障、断流或动态切流。',
+      slaAvail: '可用率 SLA',
+      stabScoreLbl: '稳定性得分',
+      seqVsBurstTtft: '串行 vs 并发 TTFT P50',
+      seqVsBurstTpot: '串行 vs 并发 TPOT P50',
+      degradeRatio: '退化倍数',
+      jitterCv: '抖动 CV',
+      burstAgg: '并发聚合',
+      errRateStats: '错误与限流统计',
+      timeoutWord: '超时',
+      maxStreak: '最长连败',
+      dropEmpty: '断流/空响',
+      stallRouting: '流式卡顿与路由一致性',
+      maxStall: '最大卡顿',
+      routingDrift: '检测到动态切流!',
+      modelStable: '回传模型稳定',
+      stabChartTitle: '多波次稳定性延迟时序图 (ms)',
+      legSeqTtft: '串行 TTFT',
+      legSeqDec: '串行解码',
+      legBurstTtft: '并发 TTFT',
+      legBurstDec: '并发解码',
+      legFail: '失败/异常',
+      colPhase: '阶段 / 波次',
+      colTotalMs: '总耗时',
+      colMaxStall: '最大卡顿',
+      colEchoModel: '回传模型',
+      colNotes: '备注 / 错误',
+      seqBaseline: '串行基线',
+      buffered: '代理缓冲',
+      cleanStream: '完整流式',
+      bndDisabled: '本次审计未启用边界与超长上下文防截断模块。',
+      bndTitle: '极限边界与超长上下文防截断评估',
+      bndClean: '✓ 超长上下文三段针召回、主动超时恢复、输出截断信号及 Unicode 转义边界全部正常。',
+      bndRobustness: '边界健壮度',
+      bndVerifiedCtx: '实测已验证上下文',
+      bndSilentTrunc: '🚨 疑似暗中截断!',
+      bndNoTrunc: '未发现静默截断',
+      bndTimeoutRec: '主动超时断连恢复',
+      bndTimeoutSub: '主动超时后即时恢复',
+      bndOutTrunc: '输出截断 finish_reason',
+      bndOutTruncSub: '准确上报 length / max_tokens',
+      bndUnicode: 'Unicode / 转义边界',
+      bndUnicodeSub: '反斜杠 / Emoji / 代码块无损',
+      colCtxTier: '超长上下文档位',
+      colEstIn: '估算发送 In',
+      colRepIn: '上报 In',
+      colRatio: '比值',
+      colHead: '头(5%)',
+      colMid: '中(50%)',
+      colTail: '尾(95%)',
+      colBndProbe: '边界探针',
+      perfDisabled: '本次审计未启用流式性能基准测试。',
+      perfTtftCard: 'TTFT P50 (首可见 Token)',
+      perfTpotCard: 'TPOT P50 (单 Token 耗时)',
+      perfTpsCard: 'Output TPS (生成速度)',
+      perfRateCard: '样本成功率 & 流式健康',
+      meanLbl: '均值',
+      successLbl: '成功',
+      bufferWarnLbl: '缓冲告警',
+      perfLatChart: '样本延迟拆解 (TTFT + Decode, ms)',
+      perfTpsChart: '样本生成吞吐 (Output TPS, tok/s)',
+      colPerfMetric: '性能指标',
+      colProfile: '负载类型',
+      usageEmpty: '无用量数据。',
+      usageTotalCard: '总 Token 消耗',
+      requestsLbl: '请求',
+      usageInCard: '输入 Token 细分',
+      cacheReadLbl: '缓存读',
+      cacheWriteLbl: '写',
+      usageOutCard: '输出 / 思考 Token',
+      visibleLbl: '可见',
+      reasoningLbl: '思考',
+      usageCostCard: '估算费用 & 上报覆盖',
+      usageCovLbl: 'Usage 上报率',
+      billingTitle: '⚖️ 本地自计 vs 模型上报 Token 双向对账 (防虚标计费)',
+      billingInRatio: '纯文本 Input 上报/自计比',
+      billingOutRatio: '纯文本 Output 上报/自计比',
+      billingDiff: '偏差',
+      billingSamples: '纯文本对账样本数',
+      billingCleanSub: '已剔除图片与思考块干扰',
+      billingArith: 'total == in + out 校核',
+      billingArithOk: '全部一致',
+      billingArithBad: '次异常',
+      billingArithSub: '算术一致性审计',
+      billingCleanMsg: '✓ 纯文本输入与输出 Token 上报值均在本地 BPE 自计合理区间内，未发现虚标。',
+      colReconReq: '对账采样请求',
+      colScope: '口径',
+      pureText: '纯文本',
+      nonPureText: '含多模态/思考',
+      colLocalIn: '本地估 In',
+      colLocalOut: '本地估 Out',
+      colRepVisOut: '上报可见 Out',
+      colInRatio: 'In 比值',
+      colOutRatio: 'Out 比值',
+      usageModChart: '各模块 Token 消耗分布',
+      colModule: '审计模块',
+      colReqCount: '请求数',
+      colEstCost: '估算费用 (USD)',
+      verdicts: {
+        verified_authentic: '高度可信 · 真模型无掺水',
+        likely_authentic: '大概率真实模型',
+        suspected_mismatch: '疑似不一致 / 存在降智风险',
+        likely_spoofed: '高度疑似套壳 / 冒充模型',
+        uncertain: '证据不足 / 结论待定',
+        unregistered: '指纹库未收录 (仅协议与能力检验)',
+        not_run: '未执行',
+      },
+      stability: {
+        rock_solid: '极稳定 (Rock Solid)',
+        stable: '稳定 (Stable)',
+        degraded: '轻度退化 / 抖动',
+        unstable: '不稳定 / 易出错',
+      },
+      billingVerdicts: {
+        consistent: '计量一致 · 未发现虚标',
+        suspected_inflation: '⚠️ 疑似 Token 虚标 / 多计费',
+        underreported_or_anomalous: '计量存在偏差 / 上报缺失',
+        insufficient_data: '纯文本样本不足',
+      },
+      perfLabels: {
+        ttfb: 'TTFB (首字节到达)',
+        firstReasoning: 'First Reasoning (首思考 Token)',
+        ttft: 'TTFT (首可见输出 Token)',
+        tpot: 'TPOT (平均单 Token 解码耗时)',
+        tps: 'Output TPS (解码吞吐速度)',
+        itl: 'ITL P95 (分片间隔抖动)',
+        total: 'Total Latency (端到端总耗时)',
+      },
+    },
+    en: {
+      brandTitle: 'ModelCheck · LLM Quality & Authenticity Audit Report',
+      navOverview: 'Overview',
+      navTable: 'Comparison',
+      navGateway: 'Catalog & Aux',
+      navDetails: 'Model Details',
+      expandAll: 'Expand All',
+      collapseTabs: 'Tab View',
+      darkMode: '🌙 Dark',
+      lightMode: '🌓 Light',
+      langToggle: '🌐 中文',
+      backTop: '↑ Back to Summary',
+      execTitle: 'Executive Model Quality Audit Overview',
+      targetEndpoint: 'Target Endpoint',
+      targetHarness: 'Local Harness',
+      preset: 'Preset',
+      duration: 'Duration',
+      generatedAt: 'Generated',
+      harnessEnvTitle: 'Local Harness Environment & Authentication Pre-flight',
+      harnessAuthOk: 'Authenticated',
+      harnessAuthFail: 'Not Authenticated',
+      kpiModels: 'Models Audited',
+      kpiDiscovered: 'discovered',
+      kpiModelsSub: 'Authenticity · Protocol · Perf · Stability',
+      kpiAuth: 'Authenticity Verification',
+      kpiAuthOkSub: 'No spoofing or degradation anomalies',
+      kpiAuthWarnSub: 'model(s) flagged',
+      kpiCompat: 'Avg Compatibility',
+      kpiCompatSub: 'OpenAI / Responses / Anthropic / Gemini / Harness',
+      kpiSla: 'API Stability SLA',
+      kpiStabScore: 'Avg stability score',
+      notRun: 'Not run',
+      notEnabled: 'Disabled',
+      kpiPerf: 'Best Streaming Perf',
+      kpiFastestTtft: 'Fastest TTFT',
+      kpiPeak: 'Peak',
+      kpiUsage: 'Total Usage & Est. Cost',
+      unpriced: 'Unpriced model(s)',
+      jumpLocate: 'Inspect ↓',
+      allClear: 'No critical authenticity anomalies, major protocol failures, or severe stability issues were detected.',
+      summaryTitle: 'Multi-Model Comparison Summary',
+      modelsUnit: 'Models',
+      summaryHint: 'Click any row or "Details ↓" to jump smoothly to that model card; click headers to sort.',
+      searchPlaceholder: 'Filter by model ID or family...',
+      filterAll: 'All',
+      filterAuthentic: 'Authentic',
+      filterStable: 'Stable SLA',
+      filterIssues: 'Warnings / Failures',
+      colModel: 'Model ID',
+      colGrade: 'Grade',
+      colAuth: 'Authenticity & Capability',
+      colProto: 'Protocol / Capability',
+      colSla: 'Stability (SLA)',
+      colPerf: 'TTFT / TPOT / TPS',
+      colUsage: 'Usage & Cost',
+      colJump: 'Jump',
+      noMatch: 'No models match the active filter.',
+      mainProto: 'Protocol',
+      antiDegShort: 'Anti-Deg',
+      suspected: 'Suspected',
+      silentDropBadge: '🚨 Silent Media Drop',
+      burstDegrade: 'Burst',
+      stall: 'Stall',
+      fails: 'Fails',
+      scoreSuffix: ' pts',
+      viewDetails: 'Details ↓',
+      expected: 'Expected',
+      actual: 'Actual',
+      reqPayload: 'Request Payload (Redacted)',
+      resExcerpt: 'Response Excerpt',
+      catalogTitle: 'Discovered Model Catalog',
+      clickExpand: 'Click to toggle ▾',
+      discoveredModelsFmt: '{n} model(s) discovered',
+      catalogSearch: 'Search catalog by ID, name, or family...',
+      colDisplayName: 'Display Name',
+      colFamily: 'Family',
+      colBank: 'Ref Bank',
+      colExpectedClass: 'Expected Class',
+      colRunStatus: 'Audit Status',
+      inBank: 'In Bank',
+      notInBank: 'Unlisted',
+      auditedJump: 'Audited ↓',
+      notSelected: 'Skipped',
+      auxTitle: 'Gateway Auxiliary & Auth Boundary Probes',
+      clickRaw: 'Click to expand raw evidence ▾',
+      colProbe: 'Probe',
+      colStatus: 'Status',
+      colLatency: 'Latency',
+      colDiag: 'Diagnostic Summary',
+      detailedTitle: 'Per-Model Deep-Dive Audit Reports',
+      familyLabel: 'Family',
+      auditDuration: 'Duration',
+      totalConsumed: 'Total Tokens',
+      cardExpand: 'Expand All',
+      cardRestore: 'Tab View',
+      tabAuth: '🔍 Authenticity',
+      tabProto: '🧩 Protocol & Capabilities',
+      tabStab: '⚡ Stability & Burst',
+      tabBoundary: '🧱 Boundary & Context',
+      tabPerf: '⏱ Latency & TPS',
+      tabUsage: '⚖️ Usage & Billing',
+      sec1: '1. Authenticity & Anti-Degradation Analysis',
+      sec2: '2. Protocol / Capability Matrix, Provider Fingerprint & Multimodal Verification',
+      sec3: '3. API Stability & Concurrent Burst Stress Test',
+      sec4: '4. Boundary & Long-Context Anti-Truncation Suite',
+      sec5: '5. Streaming Latency & Throughput (TTFT / TPOT / TPS)',
+      sec6: '6. Token Usage & Bidirectional Billing Reconciliation',
+      authDisabled: 'Authenticity and anti-degradation modules were not enabled for this audit.',
+      auth4Layer: '4-Layer Cross-Verified Authenticity Verdict',
+      confidenceIndex: 'Confidence Score',
+      layer1Title: 'Layer 1 · Dubias 84-Model Behavioral Fingerprint',
+      expectedClass: 'Expected Class',
+      validSamples: 'Valid Samples',
+      mtOpenSetTitle: 'ModelTrace v6 Open-Set Verification (22-Model Bank)',
+      unknownProb: 'Open-Set Unknown Prob',
+      layer2Title: 'Layer 2 · Adaptive Bayesian Tokenizer Probe',
+      tokResult: 'Identified Tokenizer',
+      proprietaryTok: 'Proprietary / Non-OSS Tokenizer',
+      tokBaseline: 'Start/End Baseline Tokens',
+      tokDrift: 'Baseline Drift',
+      tokStable: '(stable)',
+      tokOverhead: 'Estimated Hidden System Prompt Overhead',
+      tokSkippedHint: 'Runs in Standard/Deep HTTP API mode to detect real tokenizer & hidden prompt overhead (skipped for local CLI harnesses).',
+      layer3Title: 'Layer 3 · Protocol & Cryptographic Signature Forensics',
+      echoedModel: 'Echoed Model ID',
+      consistent: 'Match',
+      differs: 'Differs',
+      sigForensics: 'Thinking Signature Tamper Forensics',
+      thinkingReplay: 'Thinking Replay Accounting',
+      bufferingAlerts: 'Proxy Buffered / Fake SSE Alerts',
+      timesUnit: '',
+      layer4Title: 'Layer 4 · Deterministic Anti-Degradation Benchmark',
+      colTask: 'Benchmark Task',
+      colScore: 'Score',
+      colReasoning: 'Reasoning',
+      hasReasoning: 'Observed',
+      modelOutputExcerpt: 'Model Output Excerpt',
+      protoDisabled: 'Protocol / capability compatibility suite was not enabled.',
+      providerFpTitle: '🌐 Upstream Provider Protocol Fingerprint',
+      expandMoreProviders: 'Show remaining {n} provider candidates ({t} total) ▾',
+      mmTitle: '◈ Cross-Protocol Multimodal & Attachment Matrix',
+      mmSilentDrop: 'Silent Drop Detected!',
+      mmInconsistent: 'Cross-Protocol Mismatch',
+      mmClean: 'No Silent Drops',
+      mmPass: 'PASS Verified',
+      mmSilentPill: '🚨 HTTP 200 Silent Drop',
+      mmUnsup: 'Unsupported (4xx)',
+      mmSkip: 'Skipped',
+      colSurface: 'Protocol Surface',
+      colSingleOcr: 'Single Image OCR',
+      colMultiImg: 'Multi-Image Order',
+      colPdf: 'PDF Attachment',
+      unsupported: 'Unsupported',
+      allProbes: 'All Probes',
+      onlyFail: 'FAIL Only',
+      onlyWarn: 'WARN Only',
+      onlyPass: 'PASS Only',
+      onlyUnsup: 'Unsup / Skip',
+      colCategory: 'Category',
+      stabDisabled: 'API stability & concurrency stress module was not enabled.',
+      stabTitle: 'API Stability & Concurrency Burst Evaluation',
+      protoLabel: 'Protocol',
+      seqWord: 'Seq',
+      burstWord: 'Burst',
+      stabClean: '✓ High availability across sequential and burst waves with zero 429s, 5xx errors, mid-stream drops, or routing drift.',
+      slaAvail: 'Availability SLA',
+      stabScoreLbl: 'Stability Score',
+      seqVsBurstTtft: 'Seq vs Burst TTFT P50',
+      seqVsBurstTpot: 'Seq vs Burst TPOT P50',
+      degradeRatio: 'Degradation',
+      jitterCv: 'Jitter CV',
+      burstAgg: 'Burst Agg',
+      errRateStats: 'Errors & Rate Limits',
+      timeoutWord: 'Timeout',
+      maxStreak: 'Max Failure Streak',
+      dropEmpty: 'Drop/Empty',
+      stallRouting: 'Stream Stalls & Routing Drift',
+      maxStall: 'Max Stall',
+      routingDrift: 'Routing Drift Detected!',
+      modelStable: 'Echoed model stable',
+      stabChartTitle: 'Multi-Wave Stability Latency Timeline (ms)',
+      legSeqTtft: 'Seq TTFT',
+      legSeqDec: 'Seq Decode',
+      legBurstTtft: 'Burst TTFT',
+      legBurstDec: 'Burst Decode',
+      legFail: 'Fail / Error',
+      colPhase: 'Phase / Wave',
+      colTotalMs: 'Total',
+      colMaxStall: 'Max Stall',
+      colEchoModel: 'Echoed Model',
+      colNotes: 'Notes / Error',
+      seqBaseline: 'Sequential',
+      buffered: 'Buffered',
+      cleanStream: 'Clean stream',
+      bndDisabled: 'Boundary & long-context anti-truncation module was not enabled.',
+      bndTitle: 'Boundary & Long-Context Anti-Truncation Evaluation',
+      bndClean: '✓ Head/Middle/Tail long-context recall, timeout recovery, output truncation signals, and Unicode integrity all passed.',
+      bndRobustness: 'Boundary Score',
+      bndVerifiedCtx: 'Max Verified Context',
+      bndSilentTrunc: '🚨 Silent Truncation!',
+      bndNoTrunc: 'No silent truncation',
+      bndTimeoutRec: 'Timeout Abort Recovery',
+      bndTimeoutSub: 'Recovers cleanly after abort',
+      bndOutTrunc: 'Truncation finish_reason',
+      bndOutTruncSub: 'Reports length / max_tokens',
+      bndUnicode: 'Unicode & Escaping',
+      bndUnicodeSub: 'Backslashes / Emoji / CJK intact',
+      colCtxTier: 'Context Tier',
+      colEstIn: 'Est. Sent In',
+      colRepIn: 'Reported In',
+      colRatio: 'Ratio',
+      colHead: 'Head(5%)',
+      colMid: 'Mid(50%)',
+      colTail: 'Tail(95%)',
+      colBndProbe: 'Boundary Probe',
+      perfDisabled: 'Streaming latency benchmark was not enabled.',
+      perfTtftCard: 'TTFT P50 (First Visible Token)',
+      perfTpotCard: 'TPOT P50 (Per Output Token)',
+      perfTpsCard: 'Output TPS (Decode Speed)',
+      perfRateCard: 'Success Rate & Stream Health',
+      meanLbl: 'Mean',
+      successLbl: 'ok',
+      bufferWarnLbl: 'Buffered',
+      perfLatChart: 'Per-Sample Latency Breakdown (TTFT + Decode, ms)',
+      perfTpsChart: 'Per-Sample Output Throughput (TPS, tok/s)',
+      colPerfMetric: 'Metric',
+      colProfile: 'Workload',
+      usageEmpty: 'No usage telemetry recorded.',
+      usageTotalCard: 'Total Tokens Consumed',
+      requestsLbl: 'reqs',
+      usageInCard: 'Input Token Breakdown',
+      cacheReadLbl: 'Cache Read',
+      cacheWriteLbl: 'Write',
+      usageOutCard: 'Output / Reasoning Tokens',
+      visibleLbl: 'Visible',
+      reasoningLbl: 'Reasoning',
+      usageCostCard: 'Est. Cost & Usage Coverage',
+      usageCovLbl: 'Usage Coverage',
+      billingTitle: '⚖️ Local Self-Count vs Reported Usage Reconciliation',
+      billingInRatio: 'Pure-Text Input Ratio',
+      billingOutRatio: 'Pure-Text Output Ratio',
+      billingDiff: 'Diff',
+      billingSamples: 'Pure-Text Samples',
+      billingCleanSub: 'Excludes vision & thinking turns',
+      billingArith: 'total == in + out Check',
+      billingArithOk: 'All Exact',
+      billingArithBad: 'Mismatch(es)',
+      billingArithSub: 'Arithmetic integrity audit',
+      billingCleanMsg: '✓ Reported pure-text input and output tokens align closely with local BPE estimation.',
+      colReconReq: 'Sample Request',
+      colScope: 'Scope',
+      pureText: 'Pure Text',
+      nonPureText: 'Vision / Thinking',
+      colLocalIn: 'Local Est In',
+      colLocalOut: 'Local Est Out',
+      colRepVisOut: 'Rep Visible Out',
+      colInRatio: 'In Ratio',
+      colOutRatio: 'Out Ratio',
+      usageModChart: 'Token Consumption by Audit Module',
+      colModule: 'Audit Module',
+      colReqCount: 'Reqs',
+      colEstCost: 'Est. Cost (USD)',
+      verdicts: {
+        verified_authentic: 'Verified Authentic',
+        likely_authentic: 'Likely Authentic',
+        suspected_mismatch: 'Suspected Mismatch / Degraded',
+        likely_spoofed: 'Likely Spoofed / Substituted',
+        uncertain: 'Uncertain / Low Confidence',
+        unregistered: 'Unregistered in Ref Bank',
+        not_run: 'Not Run',
+      },
+      stability: {
+        rock_solid: 'Rock Solid',
+        stable: 'Stable',
+        degraded: 'Degraded / Jittery',
+        unstable: 'Unstable',
+      },
+      billingVerdicts: {
+        consistent: 'Consistent · No Inflation Detected',
+        suspected_inflation: '⚠️ Suspected Token Inflation',
+        underreported_or_anomalous: 'Underreported / Anomalous Metering',
+        insufficient_data: 'Insufficient Pure-Text Samples',
+      },
+      perfLabels: {
+        ttfb: 'TTFB (Time to First Byte)',
+        firstReasoning: 'First Reasoning Token',
+        ttft: 'TTFT (First Visible Token)',
+        tpot: 'TPOT (Time Per Output Token)',
+        tps: 'Output TPS (Decode Throughput)',
+        itl: 'ITL P95 (Inter-Token Jitter)',
+        total: 'Total End-to-End Latency',
+      },
+    },
   };
 
-  const STABILITY_META = {
-    rock_solid: { label: '极稳定 (Rock Solid)', cls: 'pill-ok' },
-    stable: { label: '稳定 (Stable)', cls: 'pill-ok' },
-    degraded: { label: '轻度退化 / 抖动', cls: 'pill-warn' },
-    unstable: { label: '不稳定 / 易出错', cls: 'pill-fail' },
+  function T() {
+    return I18N[LANG] || I18N.en;
+  }
+
+  const VERDICT_CLS = {
+    verified_authentic: 'pill-ok',
+    likely_authentic: 'pill-ok',
+    suspected_mismatch: 'pill-warn',
+    likely_spoofed: 'pill-fail',
+    uncertain: 'pill-muted',
+    unregistered: 'pill-accent',
+    not_run: 'pill-muted',
+  };
+
+  const STABILITY_CLS = {
+    rock_solid: 'pill-ok',
+    stable: 'pill-ok',
+    degraded: 'pill-warn',
+    unstable: 'pill-fail',
   };
 
   const PROBE_PILL = {
@@ -467,6 +1365,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     anthropic_messages: 'Anth',
     gemini_native: 'Gem',
     auxiliary: 'Aux',
+    harness: 'CLI',
   };
 
   function esc(v) {
@@ -480,11 +1379,6 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
 
   function slugify(modelId) {
     return 'model-' + String(modelId).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-  }
-
-  function fmtMs(v) {
-    if (v === null || v === undefined || Number.isNaN(v)) return '-';
-    return v >= 1000 ? (v / 1000).toFixed(2) + ' s' : Number(v).toFixed(1) + ' ms';
   }
 
   function fmtMsCompact(v) {
@@ -517,6 +1411,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
 
   function showTooltip(ev, html) {
+    if (PRINT_MODE) return;
     tooltip.innerHTML = html;
     tooltip.style.display = 'block';
     moveTooltip(ev);
@@ -538,8 +1433,75 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     tooltip.style.display = 'none';
   }
 
-  // ---------- Executive Summary Section ----------
+  function renderTopChrome() {
+    const t = T();
+    document.getElementById('brand-title').textContent = t.brandTitle;
+    const backBtn = document.getElementById('back-to-top');
+    backBtn.textContent = t.backTop;
+    backBtn.title = t.backTop;
+    const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+    const nav = document.getElementById('top-nav-pills');
+    nav.innerHTML =
+      '<a class="btn btn-sm" href="#top-summary">' + esc(t.navOverview) + '</a>' +
+      '<a class="btn btn-sm" href="#model-summary-section">' + esc(t.navTable) + '</a>' +
+      '<a class="btn btn-sm" href="#gateway-global">' + esc(t.navGateway) + '</a>' +
+      '<a class="btn btn-sm" href="#detailed-reports">' + esc(t.navDetails) + '</a>' +
+      '<button type="button" class="btn btn-sm" id="btn-expand-all">' + esc(globalExpanded ? t.collapseTabs : t.expandAll) + '</button>' +
+      '<button type="button" class="btn btn-sm" id="btn-lang">' + esc(t.langToggle) + '</button>' +
+      '<button type="button" class="btn btn-sm" id="btn-theme">' + esc(isLight ? t.darkMode : t.lightMode) + '</button>';
+
+    document.getElementById('btn-theme').addEventListener('click', () => {
+      const html = document.documentElement;
+      const nowLight = html.getAttribute('data-theme') === 'light';
+      html.setAttribute('data-theme', nowLight ? 'dark' : 'light');
+      document.getElementById('btn-theme').textContent = nowLight ? T().lightMode : T().darkMode;
+    });
+    document.getElementById('btn-lang').addEventListener('click', () => {
+      LANG = LANG === 'zh' ? 'en' : 'zh';
+      document.documentElement.setAttribute('data-locale', LANG);
+      document.documentElement.setAttribute('lang', LANG === 'zh' ? 'zh-CN' : 'en');
+      renderTopChrome();
+      renderAll();
+    });
+    document.getElementById('btn-expand-all').addEventListener('click', () => {
+      globalExpanded = !globalExpanded;
+      document.getElementById('btn-expand-all').textContent = globalExpanded ? T().collapseTabs : T().expandAll;
+      document.querySelectorAll('.model-card').forEach((card) => {
+        card.classList.toggle('expand-all', globalExpanded);
+        const b = card.querySelector('[data-card-expand-toggle]');
+        if (b) b.textContent = globalExpanded ? T().cardRestore : T().cardExpand;
+      });
+    });
+  }
+
+  // ---------- Print Masthead & Executive Summary ----------
+  function renderPrintMasthead() {
+    const t = T();
+    const isHarness = report.targetMode === 'harness' && report.harnessPreflight;
+    const targetText = isHarness
+      ? report.harnessPreflight.displayName + ' (' + report.baseUrl + ')'
+      : report.baseUrl;
+    return (
+      '<div class="print-masthead">' +
+        '<div>' +
+          '<div style="font-size:15pt;font-weight:800;letter-spacing:-0.01em">' + esc(t.brandTitle) + '</div>' +
+          '<div class="mono" style="font-size:8pt;opacity:0.86;margin-top:3px">' +
+            esc((isHarness ? t.targetHarness : t.targetEndpoint) + ': ' + targetText) +
+            ' · ' + esc(t.preset + ': ' + report.preset) +
+            ' · ' + esc(t.duration + ': ' + (report.durationMs / 1000).toFixed(1) + 's') +
+            ' · ' + esc((report.finishedAt || report.createdAt || '').replace('T', ' ').slice(0, 19)) +
+          '</div>' +
+        '</div>' +
+        '<div style="text-align:right;flex-shrink:0">' +
+          '<div class="mono nowrap" style="font-size:8.8pt;font-weight:700;padding:3px 9px;border-radius:6px;background:rgba(255,255,255,0.16);white-space:nowrap">Run ' + esc(report.id) + '</div>' +
+          '<div class="nowrap" style="font-size:7.5pt;opacity:0.85;margin-top:3px;white-space:nowrap">' + (report.models || []).length + ' ' + esc(t.modelsUnit) + ' · ' + esc(report.status.toUpperCase()) + '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
   function renderExecutiveSummary() {
+    const t = T();
     const models = report.models || [];
     const authenticOk = models.filter((m) =>
       m.authenticity && (m.authenticity.overallVerdict === 'verified_authentic' || m.authenticity.overallVerdict === 'likely_authentic'),
@@ -563,80 +1525,84 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     tpsCandidates.sort((a, b) => b.val - a.val);
     const fastestTps = tpsCandidates[0];
 
-    // Collect key callouts across all models
     const callouts = [];
     for (const m of models) {
       if (m.authenticity && (m.authenticity.overallVerdict === 'likely_spoofed' || m.authenticity.overallVerdict === 'suspected_mismatch')) {
-        callouts.push({
-          level: 'fail',
-          model: m.model,
-          text: '[' + m.model + '] 真实性告警：' + m.authenticity.summary,
-        });
+        callouts.push({ level: 'fail', model: m.model, text: '[' + m.model + '] ' + m.authenticity.summary });
       }
-      if (m.stability && m.stability.warnings && m.stability.warnings.length) {
+      if (m.stability?.warnings?.length) {
         for (const w of m.stability.warnings) {
-          callouts.push({
-            level: m.stability.verdict === 'unstable' ? 'fail' : 'warn',
-            model: m.model,
-            text: '[' + m.model + '] 稳定性：' + w,
-          });
+          callouts.push({ level: m.stability.verdict === 'unstable' ? 'fail' : 'warn', model: m.model, text: '[' + m.model + '] ' + w });
         }
       }
-      if (m.protocolSummary) {
-        if (m.protocolSummary.multimodalMatrix?.warnings?.length) {
-          for (const w of m.protocolSummary.multimodalMatrix.warnings) {
-            callouts.push({
-              level: m.protocolSummary.multimodalMatrix.silentDropDetected ? 'fail' : 'warn',
-              model: m.model,
-              text: '[' + m.model + '] ' + w,
-            });
-          }
+      if (m.protocolSummary?.multimodalMatrix?.warnings?.length) {
+        for (const w of m.protocolSummary.multimodalMatrix.warnings) {
+          callouts.push({ level: m.protocolSummary.multimodalMatrix.silentDropDetected ? 'fail' : 'warn', model: m.model, text: '[' + m.model + '] ' + w });
         }
-        const failedProbes = [];
-        for (const sf of m.protocolSummary.surfaces || []) {
-          for (const p of sf.probes || []) {
-            if (p.status === 'fail') failedProbes.push(p.id);
-          }
+      }
+      const failedProbes = [];
+      for (const sf of m.protocolSummary?.surfaces || []) {
+        for (const p of sf.probes || []) {
+          if (p.status === 'fail') failedProbes.push(p.id);
         }
-        if (failedProbes.length > 0) {
-          callouts.push({
-            level: 'warn',
-            model: m.model,
-            text: '[' + m.model + '] 协议兼容失败 (' + failedProbes.length + ' 项)：' + failedProbes.slice(0, 6).join(', ') + (failedProbes.length > 6 ? ' ...' : ''),
-          });
-        }
+      }
+      if (failedProbes.length > 0) {
+        callouts.push({
+          level: 'warn',
+          model: m.model,
+          text: '[' + m.model + '] ' + (LANG === 'zh' ? '探针失败 (' + failedProbes.length + ' 项)：' : 'Failed probes (' + failedProbes.length + '): ') + failedProbes.slice(0, 6).join(', ') + (failedProbes.length > 6 ? ' ...' : ''),
+        });
       }
       if (m.boundary?.silentContextTruncationDetected) {
         callouts.push({
           level: 'fail',
           model: m.model,
-          text: '[' + m.model + '] 🚨 超长上下文疑似静默截断！详见该模型「边界与长上下文」标签页。',
+          text: '[' + m.model + '] ' + (LANG === 'zh' ? '🚨 超长上下文疑似静默截断！' : '🚨 Suspected silent long-context truncation!'),
         });
       }
       if (m.usage?.billingAudit?.verdict === 'suspected_inflation') {
         callouts.push({
           level: 'warn',
           model: m.model,
-          text: '[' + m.model + '] ⚠️ 用量双向对账疑似虚标：纯文本 Input=' + (m.usage.billingAudit.pureTextInputRatio ?? '-') + 'x / Output=' + (m.usage.billingAudit.pureTextOutputRatio ?? '-') + 'x。',
+          text: '[' + m.model + '] ' + (LANG === 'zh' ? '⚠️ 用量双向对账疑似虚标：' : '⚠️ Suspected token billing inflation: ') + 'In=' + (m.usage.billingAudit.pureTextInputRatio ?? '-') + 'x / Out=' + (m.usage.billingAudit.pureTextOutputRatio ?? '-') + 'x',
         });
       }
     }
 
     const totalCostStr = report.totalUsage?.estimatedCost?.priced
       ? '$' + report.totalUsage.estimatedCost.totalCostUsd.toFixed(5) + ' USD'
-      : '部分模型未定价';
+      : t.unpriced;
+
+    const hp = report.harnessPreflight;
+    const harnessBanner = hp
+      ? '<div class="subcard" style="margin-bottom:12px;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px">' +
+          '<div>' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+              '<strong>' + esc(t.harnessEnvTitle) + '</strong>' +
+              '<span class="pill pill-purple mono">' + esc(hp.displayName) + '</span>' +
+              '<span class="pill ' + (hp.authenticated ? 'pill-ok' : 'pill-fail') + '">' + esc(hp.authenticated ? t.harnessAuthOk : t.harnessAuthFail) + '</span>' +
+            '</div>' +
+            '<div class="xs muted mono" style="margin-top:4px">' +
+              esc(hp.authDetail) +
+              (hp.version ? ' · ' + esc(hp.version) : '') +
+              ' · ' + hp.latencyMs + 'ms' +
+            '</div>' +
+          '</div>' +
+        '</div>'
+      : '';
 
     return (
       '<section class="section" id="top-summary">' +
+        renderPrintMasthead() +
         '<div class="card">' +
-          '<div class="section-head">' +
+          '<div class="section-head no-print">' +
             '<div>' +
-              '<h1 style="margin:0;font-size:21px;letter-spacing:-0.015em">全维度模型质量审计总览</h1>' +
+              '<h1 style="margin:0;font-size:21px;letter-spacing:-0.015em">' + esc(t.execTitle) + '</h1>' +
               '<div class="small muted mono" style="margin-top:4px">' +
-                '目标接口: ' + esc(report.baseUrl) +
-                ' · 预设: ' + esc(report.preset) +
-                ' · 耗时: ' + (report.durationMs / 1000).toFixed(1) + 's' +
-                ' · 生成时间: ' + esc((report.finishedAt || report.createdAt || '').replace('T', ' ').slice(0, 19)) +
+                esc((hp ? t.targetHarness : t.targetEndpoint) + ': ' + (hp ? hp.displayName + ' (' + report.baseUrl + ')' : report.baseUrl)) +
+                ' · ' + esc(t.preset + ': ' + report.preset) +
+                ' · ' + esc(t.duration + ': ' + (report.durationMs / 1000).toFixed(1) + 's') +
+                ' · ' + esc(t.generatedAt + ': ' + (report.finishedAt || report.createdAt || '').replace('T', ' ').slice(0, 19)) +
               '</div>' +
             '</div>' +
             '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
@@ -644,62 +1610,62 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
               '<span class="pill ' + (report.status === 'completed' ? 'pill-ok' : 'pill-warn') + '">' + esc(report.status.toUpperCase()) + '</span>' +
             '</div>' +
           '</div>' +
+          harnessBanner +
           '<div class="kpi-grid">' +
             '<div class="kpi-card">' +
-              '<div class="kpi-label">审计模型数</div>' +
-              '<div class="kpi-val mono">' + models.length + (report.discovery ? ' <span class="small muted">/ ' + report.discovery.totalCount + ' 已发现</span>' : '') + '</div>' +
-              '<div class="kpi-sub">覆盖真伪指纹 · 协议 · 性能 · 稳定性</div>' +
+              '<div class="kpi-label">' + esc(t.kpiModels) + '</div>' +
+              '<div class="kpi-val mono">' + models.length + (report.discovery ? ' <span class="small muted">/ ' + report.discovery.totalCount + ' ' + esc(t.kpiDiscovered) + '</span>' : '') + '</div>' +
+              '<div class="kpi-sub">' + esc(t.kpiModelsSub) + '</div>' +
             '</div>' +
             '<div class="kpi-card">' +
-              '<div class="kpi-label">模型真实性验证</div>' +
-              '<div class="kpi-val mono" style="color:' + (suspectCount > 0 ? 'var(--fail)' : 'var(--ok)') + '">' +
-                authenticOk + ' / ' + models.length +
-              '</div>' +
-              '<div class="kpi-sub">' + (suspectCount > 0 ? '⚠️ ' + suspectCount + ' 个模型疑似异常' : '未检出掺水或套壳异常') + '</div>' +
+              '<div class="kpi-label">' + esc(t.kpiAuth) + '</div>' +
+              '<div class="kpi-val mono" style="color:' + (suspectCount > 0 ? 'var(--fail)' : 'var(--ok)') + '">' + authenticOk + ' / ' + models.length + '</div>' +
+              '<div class="kpi-sub">' + (suspectCount > 0 ? '⚠️ ' + suspectCount + ' ' + esc(t.kpiAuthWarnSub) : esc(t.kpiAuthOkSub)) + '</div>' +
             '</div>' +
             '<div class="kpi-card">' +
-              '<div class="kpi-label">平均协议兼容分</div>' +
+              '<div class="kpi-label">' + esc(t.kpiCompat) + '</div>' +
               '<div class="kpi-val mono">' + (avgCompat !== null ? Math.round(avgCompat) + '%' : '-') + '</div>' +
-              '<div class="kpi-sub">跨 OpenAI / Responses / Anthropic / Gemini</div>' +
+              '<div class="kpi-sub">' + esc(t.kpiCompatSub) + '</div>' +
             '</div>' +
             '<div class="kpi-card">' +
-              '<div class="kpi-label">API 稳定性 SLA</div>' +
+              '<div class="kpi-label">' + esc(t.kpiSla) + '</div>' +
               '<div class="kpi-val mono" style="color:' + (avgSla === null ? 'var(--muted)' : avgSla >= 98 ? 'var(--ok)' : avgSla >= 90 ? 'var(--warn)' : 'var(--fail)') + '">' +
                 (avgSla !== null ? avgSla.toFixed(1) + '%' : '-') +
               '</div>' +
-              '<div class="kpi-sub">平均稳定性得分: ' + (avgStabScore !== null ? Math.round(avgStabScore) + '/100' : '未运行') + '</div>' +
+              '<div class="kpi-sub">' + esc(t.kpiStabScore) + ': ' + (avgStabScore !== null ? Math.round(avgStabScore) + '/100' : esc(t.notRun)) + '</div>' +
             '</div>' +
             '<div class="kpi-card">' +
-              '<div class="kpi-label">最佳流式性能</div>' +
+              '<div class="kpi-label">' + esc(t.kpiPerf) + '</div>' +
               '<div class="kpi-val mono">' + (fastestTtft ? fmtMsCompact(fastestTtft.val) : '-') + '</div>' +
-              '<div class="kpi-sub">最快 TTFT' + (fastestTps ? ' · 峰值 ' + fastestTps.val + ' tok/s' : '') + '</div>' +
+              '<div class="kpi-sub">' + esc(t.kpiFastestTtft) + (fastestTps ? ' · ' + esc(t.kpiPeak) + ' ' + fastestTps.val + ' tok/s' : '') + '</div>' +
             '</div>' +
             '<div class="kpi-card">' +
-              '<div class="kpi-label">本次总用量与估算费用</div>' +
+              '<div class="kpi-label">' + esc(t.kpiUsage) + '</div>' +
               '<div class="kpi-val mono">' + fmtNum(report.totalUsage?.totalTokens ?? 0) + ' <span class="xs muted">tok</span></div>' +
               '<div class="kpi-sub mono" style="color:var(--ok)">' + esc(totalCostStr) + '</div>' +
             '</div>' +
           '</div>' +
           (callouts.length > 0
             ? '<div class="callout-list">' +
-                callouts.slice(0, 8).map((c) =>
+                callouts.slice(0, PRINT_MODE ? 12 : 8).map((c) =>
                   '<div class="callout callout-' + c.level + '">' +
                     '<span>' + (c.level === 'fail' ? '🚨' : '⚠️') + '</span>' +
                     '<div style="flex:1">' + esc(c.text) + '</div>' +
-                    '<a class="btn btn-sm" href="#' + slugify(c.model) + '" data-jump="' + slugify(c.model) + '">定位 ↓</a>' +
+                    '<a class="btn btn-sm no-print" href="#' + slugify(c.model) + '" data-jump="' + slugify(c.model) + '">' + esc(t.jumpLocate) + '</a>' +
                   '</div>'
                 ).join('') +
               '</div>'
-            : '<div class="callout callout-ok"><span>✅</span><div>所有已测模型未发现高危真实性异常、严重协议故障或明显稳定性问题。</div></div>') +
+            : '<div class="callout callout-ok"><span>✅</span><div>' + esc(t.allClear) + '</div></div>') +
         '</div>' +
       '</section>'
     );
   }
 
-  // ---------- Multi-Model Summary Table (Interactive Sort + Filter + Jump) ----------
+  // ---------- Multi-Model Summary Table ----------
   let sortState = { key: 'overallScore', dir: 'desc' };
   let filterMode = 'all';
   let filterQuery = '';
+  let globalExpanded = PRINT_MODE;
 
   function getSortValue(m, key) {
     if (key === 'model') return m.model;
@@ -714,6 +1680,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
 
   function renderSummaryTableRows() {
+    const t = T();
     const models = (report.models || []).filter((m) => {
       if (filterQuery) {
         const q = filterQuery.toLowerCase();
@@ -745,15 +1712,17 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     });
 
     if (models.length === 0) {
-      return '<tr><td colspan="8" class="center muted" style="padding:24px">没有匹配当前筛选条件的模型。</td></tr>';
+      return '<tr><td colspan="8" class="center muted" style="padding:24px">' + esc(t.noMatch) + '</td></tr>';
     }
 
     return models.map((m) => {
       const slug = slugify(m.model);
       const auth = m.authenticity;
-      const vm = VERDICT_META[auth?.overallVerdict || 'not_run'] || VERDICT_META.not_run;
+      const vKey = auth?.overallVerdict || 'not_run';
+      const vLabel = t.verdicts[vKey] || t.verdicts.not_run;
+      const vCls = VERDICT_CLS[vKey] || 'pill-muted';
       const stab = m.stability;
-      const sm = stab ? (STABILITY_META[stab.verdict] || STABILITY_META.stable) : null;
+      const sCls = stab ? (STABILITY_CLS[stab.verdict] || 'pill-ok') : null;
       const pf = m.performance;
 
       const protoDots = (m.protocolSummary?.surfaces || [])
@@ -773,60 +1742,60 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
       const tpsVal = pf?.tokensPerSecond?.p50;
 
       const degLine = auth?.antiDegradation
-        ? '防降智 ' + auth.antiDegradation.overallScore + '/100 (' + auth.antiDegradation.passedCount + '/' + auth.antiDegradation.totalCount + ')'
+        ? t.antiDegShort + ' ' + auth.antiDegradation.overallScore + '/100 (' + auth.antiDegradation.passedCount + '/' + auth.antiDegradation.totalCount + ')'
         : '';
       const fpLine = auth?.dubias
         ? 'Top-1: ' + auth.dubias.prediction + ' (' + fmtPct(auth.dubias.probability, true) + ')'
         : '';
 
       const stabSub = stab
-        ? '并发退化 ' + (stab.ttftDegradationRatio !== null ? stab.ttftDegradationRatio + 'x' : '-') +
-          ' · 卡顿 ' + (stab.maxChunkStallMs !== null ? Math.round(stab.maxChunkStallMs) + 'ms' : '-') +
-          (stab.failureCount > 0 ? ' · 失败 ' + stab.failureCount : '')
-        : '未启用';
+        ? t.burstDegrade + ' ' + (stab.ttftDegradationRatio !== null ? stab.ttftDegradationRatio + 'x' : '-') +
+          ' · ' + t.stall + ' ' + (stab.maxChunkStallMs !== null ? Math.round(stab.maxChunkStallMs) + 'ms' : '-') +
+          (stab.failureCount > 0 ? ' · ' + t.fails + ' ' + stab.failureCount : '')
+        : t.notEnabled;
 
       return (
         '<tr class="summary-row" data-jump="' + slug + '">' +
           '<td>' +
-            '<div class="mono" style="font-weight:700;font-size:13px">' + esc(m.model) + '</div>' +
-            '<div class="xs muted">' + esc(m.family) + ' · 主协议 ' + esc(m.primaryProtocol || '-') + ' · ' + (m.durationMs / 1000).toFixed(1) + 's</div>' +
+            '<div class="mono nowrap" style="font-weight:700;font-size:12px">' + esc(m.model) + '</div>' +
+            '<div class="xs muted">' + esc(m.family) + ' · ' + esc(t.mainProto) + ' ' + esc(m.primaryProtocol || '-') + ' · ' + (m.durationMs / 1000).toFixed(1) + 's</div>' +
           '</td>' +
-          '<td>' +
+          '<td class="nowrap">' +
             '<span class="grade-badge ' + gradeCls(m.overallGrade) + '">' + esc(m.overallGrade) + ' · ' + m.overallScore + '</span>' +
           '</td>' +
           '<td>' +
-            '<span class="pill ' + vm.cls + '">' + esc(vm.label) + '</span>' +
+            '<span class="pill ' + vCls + '">' + esc(vLabel) + '</span>' +
             '<div class="xs muted mono" style="margin-top:4px">' + esc([fpLine, degLine].filter(Boolean).join(' · ')) + '</div>' +
           '</td>' +
           '<td>' +
             '<div class="mono" style="font-weight:700">' + (m.protocolSummary?.overallCompatibilityScore !== null && m.protocolSummary?.overallCompatibilityScore !== undefined ? m.protocolSummary.overallCompatibilityScore + '%' : '-') + '</div>' +
             '<div class="proto-dots">' + protoDots + '</div>' +
             (m.protocolSummary?.providerFingerprint
-              ? '<div class="xs muted" style="margin-top:3px">疑似: ' + esc(m.protocolSummary.providerFingerprint.primaryMatch.name) + '</div>'
+              ? '<div class="xs muted" style="margin-top:3px">' + esc(t.suspected) + ': ' + esc(m.protocolSummary.providerFingerprint.primaryMatch.name) + '</div>'
               : '') +
             (m.protocolSummary?.multimodalMatrix?.silentDropDetected
-              ? '<span class="pill pill-fail" style="margin-top:3px">🚨 静默丢图/附件</span>'
+              ? '<span class="pill pill-fail" style="margin-top:3px">' + esc(t.silentDropBadge) + '</span>'
               : '') +
           '</td>' +
           '<td>' +
             (stab
-              ? '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">' +
+              ? '<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">' +
                   '<span class="mono" style="font-weight:700">' + stab.availabilityPct.toFixed(1) + '%</span>' +
-                  '<span class="pill ' + sm.cls + '">' + stab.stabilityScore + '分</span>' +
+                  '<span class="pill ' + sCls + '">' + stab.stabilityScore + esc(t.scoreSuffix) + '</span>' +
                 '</div>' +
                 '<div class="xs muted mono" style="margin-top:3px">' + esc(stabSub) + '</div>'
-              : '<span class="muted xs">未运行</span>') +
+              : '<span class="muted xs">' + esc(t.notRun) + '</span>') +
           '</td>' +
-          '<td class="mono">' +
+          '<td class="mono nowrap">' +
             '<div style="font-weight:600">TTFT ' + fmtMsCompact(ttftVal) + '</div>' +
             '<div class="xs muted">TPOT ' + fmtMsCompact(tpotVal) + (tpsVal ? ' · ' + tpsVal + ' tok/s' : '') + '</div>' +
           '</td>' +
-          '<td class="mono right">' +
+          '<td class="mono right nowrap">' +
             '<div style="font-weight:600">' + fmtNum(m.usage?.totalTokens ?? 0) + ' tok</div>' +
             '<div class="xs" style="color:var(--ok)">' + (m.usage?.estimatedCost?.priced ? '$' + m.usage.estimatedCost.totalCostUsd.toFixed(5) : '-') + '</div>' +
           '</td>' +
-          '<td class="right">' +
-            '<a class="btn btn-sm btn-primary" href="#' + slug + '" data-jump="' + slug + '">查看详情 ↓</a>' +
+          '<td class="right jump-col">' +
+            '<a class="btn btn-sm btn-primary" href="#' + slug + '" data-jump="' + slug + '">' + esc(t.viewDetails) + '</a>' +
           '</td>' +
         '</tr>'
       );
@@ -834,36 +1803,39 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
 
   function renderSummaryTableSection() {
-    const arrow = (k) => sortState.key === k ? (sortState.dir === 'asc' ? ' ↑' : ' ↓') : '';
+    const t = T();
+    const arrow = (k) => (!PRINT_MODE && sortState.key === k ? (sortState.dir === 'asc' ? ' ↑' : ' ↓') : '');
     return (
       '<section class="section" id="model-summary-section">' +
         '<div class="card">' +
           '<div class="section-head">' +
             '<div>' +
-              '<h2 class="section-title">模型汇总对比表 <span class="pill pill-accent mono">' + (report.models || []).length + ' 模型</span></h2>' +
-              '<div class="xs muted" style="margin-top:2px">点击任意行或「查看详情 ↓」可平滑跳转至下方对应模型的深度审计面板；点击表头可排序。</div>' +
+              '<h2 class="section-title">' + esc(t.summaryTitle) + ' <span class="pill pill-accent mono">' + (report.models || []).length + ' ' + esc(t.modelsUnit) + '</span></h2>' +
+              '<div class="xs muted no-print" style="margin-top:2px">' + esc(t.summaryHint) + '</div>' +
             '</div>' +
           '</div>' +
-          '<div class="toolbar">' +
-            '<input type="search" class="search-input" id="summary-search" placeholder="筛选模型 ID 或家族..." value="' + esc(filterQuery) + '" />' +
-            '<div class="filter-group" id="summary-filters">' +
-              '<button type="button" class="chip ' + (filterMode === 'all' ? 'active' : '') + '" data-filter="all">全部 (' + (report.models || []).length + ')</button>' +
-              '<button type="button" class="chip ' + (filterMode === 'authentic' ? 'active' : '') + '" data-filter="authentic">真模型可信</button>' +
-              '<button type="button" class="chip ' + (filterMode === 'stable' ? 'active' : '') + '" data-filter="stable">API 稳定</button>' +
-              '<button type="button" class="chip ' + (filterMode === 'issues' ? 'active' : '') + '" data-filter="issues">存在告警 / 失败</button>' +
-            '</div>' +
-          '</div>' +
+          (PRINT_MODE
+            ? ''
+            : '<div class="toolbar">' +
+                '<input type="search" class="search-input" id="summary-search" placeholder="' + esc(t.searchPlaceholder) + '" value="' + esc(filterQuery) + '" />' +
+                '<div class="filter-group" id="summary-filters">' +
+                  '<button type="button" class="chip ' + (filterMode === 'all' ? 'active' : '') + '" data-filter="all">' + esc(t.filterAll) + ' (' + (report.models || []).length + ')</button>' +
+                  '<button type="button" class="chip ' + (filterMode === 'authentic' ? 'active' : '') + '" data-filter="authentic">' + esc(t.filterAuthentic) + '</button>' +
+                  '<button type="button" class="chip ' + (filterMode === 'stable' ? 'active' : '') + '" data-filter="stable">' + esc(t.filterStable) + '</button>' +
+                  '<button type="button" class="chip ' + (filterMode === 'issues' ? 'active' : '') + '" data-filter="issues">' + esc(t.filterIssues) + '</button>' +
+                '</div>' +
+              '</div>') +
           '<div class="table-wrap">' +
-            '<table>' +
+            '<table class="summary-table">' +
               '<thead><tr>' +
-                '<th class="sortable" data-sort="model">模型 ID' + arrow('model') + '</th>' +
-                '<th class="sortable" data-sort="overallScore">综合评级' + arrow('overallScore') + '</th>' +
-                '<th class="sortable" data-sort="confidence">真实性与防降智' + arrow('confidence') + '</th>' +
-                '<th class="sortable" data-sort="compat">多协议兼容' + arrow('compat') + '</th>' +
-                '<th class="sortable" data-sort="sla">API 稳定性 (SLA)' + arrow('sla') + '</th>' +
-                '<th class="sortable" data-sort="ttft">首 Token / 单 Token / 吞吐' + arrow('ttft') + '</th>' +
-                '<th class="sortable right" data-sort="tokens">用量与费用' + arrow('tokens') + '</th>' +
-                '<th class="right">跳转</th>' +
+                '<th class="sortable" data-sort="model">' + esc(t.colModel) + arrow('model') + '</th>' +
+                '<th class="sortable" data-sort="overallScore">' + esc(t.colGrade) + arrow('overallScore') + '</th>' +
+                '<th class="sortable" data-sort="confidence">' + esc(t.colAuth) + arrow('confidence') + '</th>' +
+                '<th class="sortable" data-sort="compat">' + esc(t.colProto) + arrow('compat') + '</th>' +
+                '<th class="sortable" data-sort="sla">' + esc(t.colSla) + arrow('sla') + '</th>' +
+                '<th class="sortable" data-sort="ttft">' + esc(t.colPerf) + arrow('ttft') + '</th>' +
+                '<th class="sortable right" data-sort="tokens">' + esc(t.colUsage) + arrow('tokens') + '</th>' +
+                '<th class="right jump-col">' + esc(t.colJump) + '</th>' +
               '</tr></thead>' +
               '<tbody id="summary-tbody">' + renderSummaryTableRows() + '</tbody>' +
             '</table>' +
@@ -874,7 +1846,8 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
 
   // ---------- Gateway Discovery & Auxiliary Global Section ----------
-  function renderProbeEvidenceHtml(probe) {
+  function renderProbeEvidenceHtml(probe, compactForPrint) {
+    const t = T();
     const assertionsHtml = (probe.assertions || []).map((a) => {
       const cls = a.passed ? 'pill-ok' : a.severity === 'observation' ? 'pill-warn' : 'pill-fail';
       return (
@@ -883,26 +1856,28 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
             '<span class="mono" style="font-weight:600">' + esc(a.name) + '</span>' +
             '<span class="pill ' + cls + '">' + (a.passed ? 'PASS' : a.severity.toUpperCase()) + '</span>' +
           '</div>' +
-          '<div class="xs muted" style="margin-top:4px">期望: <span class="mono">' + esc(a.expected || '-') + '</span></div>' +
-          '<div class="xs" style="margin-top:2px;word-break:break-word">实际: <span class="mono">' + esc(a.actual || '-') + '</span></div>' +
+          '<div class="xs muted" style="margin-top:3px">' + esc(t.expected) + ': <span class="mono">' + esc(a.expected || '-') + '</span></div>' +
+          '<div class="xs" style="margin-top:2px;word-break:break-word">' + esc(t.actual) + ': <span class="mono">' + esc(a.actual || '-') + '</span></div>' +
         '</div>'
       );
     }).join('');
 
-    const turnsHtml = (probe.turns || []).map((t, idx) => (
-      '<div class="subcard" style="padding:10px 12px">' +
-        '<div class="xs mono" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px">' +
-          '<span><strong>Turn ' + (idx + 1) + '</strong> · ' + esc(t.method) + ' ' + esc(t.url) + '</span>' +
-          '<span class="pill ' + (t.httpStatus >= 200 && t.httpStatus < 300 ? 'pill-ok' : 'pill-warn') + '">HTTP ' + t.httpStatus + ' · ' + t.latencyMs + 'ms</span>' +
-        '</div>' +
-        (t.bodyPreview ? '<div class="xs muted">Request Payload (已脱敏)</div><pre class="code-pre">' + esc(t.bodyPreview) + '</pre>' : '') +
-        (t.responseBodyPreview ? '<div class="xs muted" style="margin-top:6px">Response Excerpt</div><pre class="code-pre">' + esc(t.responseBodyPreview) + '</pre>' : '') +
-      '</div>'
-    )).join('');
+    const turnsHtml = compactForPrint
+      ? ''
+      : (probe.turns || []).map((turn, idx) => (
+          '<div class="subcard" style="padding:10px 12px">' +
+            '<div class="xs mono" style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;margin-bottom:6px">' +
+              '<span><strong>Turn ' + (idx + 1) + '</strong> · ' + esc(turn.method) + ' ' + esc(turn.url) + '</span>' +
+              '<span class="pill ' + (turn.httpStatus >= 200 && turn.httpStatus < 300 ? 'pill-ok' : 'pill-warn') + '">HTTP ' + turn.httpStatus + ' · ' + turn.latencyMs + 'ms</span>' +
+            '</div>' +
+            (turn.bodyPreview ? '<div class="xs muted">' + esc(t.reqPayload) + '</div><pre class="code-pre">' + esc(turn.bodyPreview) + '</pre>' : '') +
+            (turn.responseBodyPreview ? '<div class="xs muted" style="margin-top:6px">' + esc(t.resExcerpt) + '</div><pre class="code-pre">' + esc(turn.responseBodyPreview) + '</pre>' : '') +
+          '</div>'
+        )).join('');
 
     return (
       '<div class="evidence-box">' +
-        '<div class="xs muted">' + esc(probe.description || '') + '</div>' +
+        (probe.description ? '<div class="xs muted">' + esc(probe.description) + '</div>' : '') +
         (assertionsHtml ? '<div class="assertion-grid">' + assertionsHtml + '</div>' : '') +
         (turnsHtml ? '<div class="stack">' + turnsHtml + '</div>' : '') +
       '</div>'
@@ -910,8 +1885,10 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
 
   function renderGatewayGlobalSection() {
+    const t = T();
     const disc = report.discovery;
     const aux = report.auxiliaryProbes || [];
+    if (!disc && aux.length === 0) return '';
     const auditedSet = new Set((report.models || []).map((m) => m.model));
 
     const surfaceCards = (disc?.surfaceChecks || []).map((s) => (
@@ -921,7 +1898,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
           '<span class="pill ' + (s.ok ? 'pill-ok' : 'pill-muted') + '">HTTP ' + s.httpStatus + '</span>' +
         '</div>' +
         '<div class="xs muted mono" style="margin-top:4px;word-break:break-all">' + esc(s.url) + '</div>' +
-        '<div class="xs mono" style="margin-top:6px">发现 <strong>' + s.modelCount + '</strong> 个模型 · ' + s.latencyMs + ' ms</div>' +
+        '<div class="xs mono" style="margin-top:6px">' + esc(t.discoveredModelsFmt.replace('{n}', String(s.modelCount))) + ' · ' + s.latencyMs + ' ms</div>' +
       '</div>'
     )).join('');
 
@@ -932,12 +1909,14 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
           '<td class="mono" style="font-weight:600">' + esc(m.id) + '</td>' +
           '<td>' + esc(m.displayName || '-') + '</td>' +
           '<td><span class="pill pill-muted">' + esc(m.family) + '</span></td>' +
-          '<td class="center">' + (m.inFingerprintBank ? '<span class="pill pill-ok">已收录</span>' : '<span class="pill pill-muted">未收录</span>') + '</td>' +
+          '<td class="center">' + (m.inFingerprintBank ? '<span class="pill pill-ok">' + esc(t.inBank) + '</span>' : '<span class="pill pill-muted">' + esc(t.notInBank) + '</span>') + '</td>' +
           '<td class="mono xs">' + esc(m.expectedBankCategory || '-') + '</td>' +
-          '<td class="right">' +
+          '<td class="right nowrap">' +
             (audited
-              ? '<a class="btn btn-sm" href="#' + slugify(m.id) + '" data-jump="' + slugify(m.id) + '">已测 · 跳转 ↓</a>'
-              : '<span class="xs muted">未选测</span>') +
+              ? PRINT_MODE
+                ? '<span class="pill pill-ok">' + esc(LANG === 'zh' ? '已测' : 'Audited') + '</span>'
+                : '<a class="btn btn-sm" href="#' + slugify(m.id) + '" data-jump="' + slugify(m.id) + '">' + esc(t.auditedJump) + '</a>'
+              : '<span class="xs muted">' + esc(t.notSelected) + '</span>') +
           '</td>' +
         '</tr>'
       );
@@ -945,14 +1924,15 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
 
     const auxRows = aux.map((p, idx) => {
       const pid = 'aux-' + idx;
+      const expandInPrint = PRINT_MODE && (p.status === 'fail' || p.status === 'warn');
       return (
         '<tr class="probe-row" data-toggle-probe="' + pid + '">' +
-          '<td class="mono" style="font-weight:600">▸ ' + esc(p.id) + '<div class="xs muted" style="font-weight:400">' + esc(p.name) + '</div></td>' +
+          '<td class="mono" style="font-weight:600">' + (PRINT_MODE ? '' : '▸ ') + esc(p.id) + '<div class="xs muted" style="font-weight:400">' + esc(p.name) + '</div></td>' +
           '<td><span class="pill ' + (PROBE_PILL[p.status] || 'pill-muted') + '">' + esc(p.status.toUpperCase()) + '</span></td>' +
           '<td class="right mono">' + p.latencyMs + ' ms</td>' +
           '<td class="small">' + esc(p.diagnostic || '-') + '</td>' +
         '</tr>' +
-        '<tr class="probe-detail-row" id="detail-' + pid + '"><td colspan="4">' + renderProbeEvidenceHtml(p) + '</td></tr>'
+        '<tr class="probe-detail-row' + (expandInPrint ? ' print-open' : '') + '" id="detail-' + pid + '"><td colspan="4">' + renderProbeEvidenceHtml(p, PRINT_MODE) + '</td></tr>'
       );
     }).join('');
 
@@ -960,14 +1940,14 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
       '<section class="section" id="gateway-global">' +
         '<div class="stack">' +
           (disc
-            ? '<details class="mc-details">' +
-                '<summary><span>网关发现的模型目录 <span class="pill pill-accent mono">' + disc.totalCount + ' 模型</span></span><span class="xs muted">点击展开 / 折叠 ▾</span></summary>' +
+            ? '<details class="mc-details"' + (PRINT_MODE ? ' open' : '') + '>' +
+                '<summary><span>' + esc(t.catalogTitle) + ' <span class="pill pill-accent mono">' + disc.totalCount + ' ' + esc(t.modelsUnit) + '</span></span><span class="xs muted no-print">' + esc(t.clickExpand) + '</span></summary>' +
                 '<div class="details-body stack">' +
                   '<div class="grid-3">' + surfaceCards + '</div>' +
-                  '<input type="search" class="search-input" id="catalog-search" placeholder="搜索目录中的模型 ID / 名称 / 家族..." />' +
+                  '<input type="search" class="search-input" id="catalog-search" placeholder="' + esc(t.catalogSearch) + '" />' +
                   '<div class="table-wrap">' +
                     '<table>' +
-                      '<thead><tr><th>Model ID</th><th>显示名称</th><th>家族</th><th class="center">指纹库</th><th>预期归类</th><th class="right">本次状态</th></tr></thead>' +
+                      '<thead><tr><th>Model ID</th><th>' + esc(t.colDisplayName) + '</th><th>' + esc(t.colFamily) + '</th><th class="center">' + esc(t.colBank) + '</th><th>' + esc(t.colExpectedClass) + '</th><th class="right">' + esc(t.colRunStatus) + '</th></tr></thead>' +
                       '<tbody id="catalog-tbody">' + catalogRows + '</tbody>' +
                     '</table>' +
                   '</div>' +
@@ -975,12 +1955,12 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
               '</details>'
             : '') +
           (aux.length > 0
-            ? '<details class="mc-details">' +
-                '<summary><span>网关公共接口与鉴权边界探测 <span class="pill pill-accent mono">' + aux.length + ' 项</span></span><span class="xs muted">点击展开查看原始请求/响应 ▾</span></summary>' +
+            ? '<details class="mc-details"' + (PRINT_MODE ? ' open' : '') + '>' +
+                '<summary><span>' + esc(t.auxTitle) + ' <span class="pill pill-accent mono">' + aux.length + '</span></span><span class="xs muted no-print">' + esc(t.clickRaw) + '</span></summary>' +
                 '<div class="details-body">' +
                   '<div class="table-wrap">' +
                     '<table>' +
-                      '<thead><tr><th>探针</th><th>状态</th><th class="right">耗时</th><th>诊断摘要</th></tr></thead>' +
+                      '<thead><tr><th>' + esc(t.colProbe) + '</th><th>' + esc(t.colStatus) + '</th><th class="right">' + esc(t.colLatency) + '</th><th>' + esc(t.colDiag) + '</th></tr></thead>' +
                       '<tbody>' + auxRows + '</tbody>' +
                     '</table>' +
                   '</div>' +
@@ -994,11 +1974,12 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
 
   // ---------- Inline SVG Chart Builders ----------
   function buildStabilityTimelineSvg(stab) {
+    const t = T();
     const probes = stab.probes || [];
     if (!probes.length) return '';
     const W = Math.max(660, probes.length * 46 + 80);
-    const H = 220;
-    const padL = 54, padR = 20, padT = 20, padB = 42;
+    const H = 210;
+    const padL = 54, padR = 20, padT = 18, padB = 40;
     const innerW = W - padL - padR;
     const innerH = H - padT - padB;
     const maxMs = Math.max(500, ...probes.map((p) => p.totalMs || 0));
@@ -1022,11 +2003,10 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
 
       const phaseLbl = p.phase === 'burst' ? 'W' + p.wave + '.' + p.slot : 'S' + p.index;
       const tip = esc(
-        '<strong>#' + p.index + ' (' + (p.phase === 'burst' ? '并发波 W' + p.wave + ' #' + p.slot : '串行基线') + ')</strong><br/>' +
-        '状态: ' + (p.ok ? 'OK (HTTP ' + p.httpStatus + ')' : 'FAIL (HTTP ' + p.httpStatus + ' ' + (p.errorCategory || '') + ')') + '<br/>' +
-        '总耗时: ' + fmtMsCompact(p.totalMs) + ' · TTFT: ' + fmtMsCompact(p.ttftMs) + '<br/>' +
-        'TPOT: ' + fmtMsCompact(p.tpotMs) + ' · 最大卡顿: ' + fmtMsCompact(p.maxChunkStallMs) +
-        (p.error ? '<br/><span style="color:var(--fail)">' + p.error.slice(0, 120) + '</span>' : '')
+        '<strong>#' + p.index + ' (' + (p.phase === 'burst' ? 'W' + p.wave + ' #' + p.slot : t.seqBaseline) + ')</strong><br/>' +
+        'Status: ' + (p.ok ? 'OK (' + p.httpStatus + ')' : 'FAIL (' + p.httpStatus + ' ' + (p.errorCategory || '') + ')') + '<br/>' +
+        'Total: ' + fmtMsCompact(p.totalMs) + ' · TTFT: ' + fmtMsCompact(p.ttftMs) + '<br/>' +
+        'TPOT: ' + fmtMsCompact(p.tpotMs) + ' · Stall: ' + fmtMsCompact(p.maxChunkStallMs)
       );
 
       let rectSvg = '';
@@ -1055,13 +2035,13 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     return (
       '<div class="chart-box">' +
         '<div class="chart-title">' +
-          '<span>多波次稳定性延迟时序图 (ms)</span>' +
+          '<span>' + esc(t.stabChartTitle) + '</span>' +
           '<div class="chart-legend">' +
-            '<span><i class="legend-dot" style="background:#3b82f6"></i>串行 TTFT</span>' +
-            '<span><i class="legend-dot" style="background:#22c55e"></i>串行解码</span>' +
-            '<span><i class="legend-dot" style="background:#8b5cf6"></i>并发 TTFT</span>' +
-            '<span><i class="legend-dot" style="background:#06b6d4"></i>并发解码</span>' +
-            '<span><i class="legend-dot" style="background:var(--fail)"></i>失败/异常</span>' +
+            '<span><i class="legend-dot" style="background:#3b82f6"></i>' + esc(t.legSeqTtft) + '</span>' +
+            '<span><i class="legend-dot" style="background:#22c55e"></i>' + esc(t.legSeqDec) + '</span>' +
+            '<span><i class="legend-dot" style="background:#8b5cf6"></i>' + esc(t.legBurstTtft) + '</span>' +
+            '<span><i class="legend-dot" style="background:#06b6d4"></i>' + esc(t.legBurstDec) + '</span>' +
+            '<span><i class="legend-dot" style="background:var(--fail)"></i>' + esc(t.legFail) + '</span>' +
           '</div>' +
         '</div>' +
         '<div class="svg-wrap">' +
@@ -1072,14 +2052,14 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
 
   function buildPerfChartsSvg(pf) {
+    const t = T();
     const samples = pf.samples || [];
     if (!samples.length) return '';
-    const W = 520, H = 200, padL = 52, padR = 16, padT = 18, padB = 34;
+    const W = 520, H = 190, padL = 52, padR = 16, padT = 18, padB = 30;
     const innerW = W - padL - padR, innerH = H - padT - padB;
     const step = innerW / samples.length;
     const barW = Math.min(34, Math.max(16, step * 0.5));
 
-    // Chart 1: Stacked TTFT + Decode
     const maxLat = Math.max(500, ...samples.map((s) => s.totalMs || 0));
     const latGrid = [0, 0.5, 1].map((r) => {
       const y = padT + innerH - r * innerH;
@@ -1092,17 +2072,16 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
       const dec = Math.max(0, (s.totalMs || 0) - ttft);
       const hT = (ttft / maxLat) * innerH;
       const hD = (dec / maxLat) * innerH;
-      const tip = esc('<strong>样本 #' + s.index + ' (' + s.promptProfile + ')</strong><br/>TTFT: ' + fmtMsCompact(s.ttftMs) + '<br/>解码段: ' + fmtMsCompact(dec) + '<br/>总耗时: ' + fmtMsCompact(s.totalMs));
+      const tip = esc('<strong>#' + s.index + ' (' + s.promptProfile + ')</strong><br/>TTFT: ' + fmtMsCompact(s.ttftMs) + '<br/>Decode: ' + fmtMsCompact(dec) + '<br/>Total: ' + fmtMsCompact(s.totalMs));
       return (
         '<g class="svg-hover-bar" data-tip="' + tip + '">' +
           '<rect x="' + x + '" y="' + (padT + innerH - hT) + '" width="' + barW + '" height="' + Math.max(2, hT) + '" rx="2" fill="#3b82f6" />' +
           '<rect x="' + x + '" y="' + (padT + innerH - hT - hD) + '" width="' + barW + '" height="' + Math.max(1, hD) + '" rx="2" fill="#06b6d4" />' +
-          '<text x="' + cx + '" y="' + (H - 14) + '" text-anchor="middle" fill="var(--muted)" font-size="10" font-family="var(--mono)">#' + s.index + '</text>' +
+          '<text x="' + cx + '" y="' + (H - 12) + '" text-anchor="middle" fill="var(--muted)" font-size="10" font-family="var(--mono)">#' + s.index + '</text>' +
         '</g>'
       );
     }).join('');
 
-    // Chart 2: TPS
     const maxTps = Math.max(20, ...samples.map((s) => s.tokensPerSecond || 0));
     const tpsGrid = [0, 0.5, 1].map((r) => {
       const y = padT + innerH - r * innerH;
@@ -1113,12 +2092,12 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
       const cx = padL + i * step + step / 2, x = cx - barW / 2;
       const tps = s.tokensPerSecond || 0;
       const h = (tps / maxTps) * innerH;
-      const tip = esc('<strong>样本 #' + s.index + '</strong><br/>Output TPS: ' + (tps || '-') + ' tok/s<br/>TPOT: ' + fmtMsCompact(s.tpotMs) + '/tok<br/>ITL P95: ' + fmtMsCompact(s.itlP95Ms));
+      const tip = esc('<strong>#' + s.index + '</strong><br/>TPS: ' + (tps || '-') + ' tok/s<br/>TPOT: ' + fmtMsCompact(s.tpotMs) + '/tok<br/>ITL P95: ' + fmtMsCompact(s.itlP95Ms));
       return (
         '<g class="svg-hover-bar" data-tip="' + tip + '">' +
           '<rect x="' + x + '" y="' + (padT + innerH - h) + '" width="' + barW + '" height="' + Math.max(2, h) + '" rx="3" fill="#22c55e" />' +
           '<text x="' + cx + '" y="' + (padT + innerH - h - 5) + '" text-anchor="middle" fill="var(--fg-2)" font-size="9.5" font-family="var(--mono)">' + (tps ? Math.round(tps) : '-') + '</text>' +
-          '<text x="' + cx + '" y="' + (H - 14) + '" text-anchor="middle" fill="var(--muted)" font-size="10" font-family="var(--mono)">#' + s.index + '</text>' +
+          '<text x="' + cx + '" y="' + (H - 12) + '" text-anchor="middle" fill="var(--muted)" font-size="10" font-family="var(--mono)">#' + s.index + '</text>' +
         '</g>'
       );
     }).join('');
@@ -1126,11 +2105,11 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     return (
       '<div class="grid-2">' +
         '<div class="chart-box">' +
-          '<div class="chart-title"><span>样本延迟拆解 (TTFT + Decode, ms)</span><div class="chart-legend"><span><i class="legend-dot" style="background:#3b82f6"></i>TTFT</span><span><i class="legend-dot" style="background:#06b6d4"></i>Decode</span></div></div>' +
+          '<div class="chart-title"><span>' + esc(t.perfLatChart) + '</span><div class="chart-legend"><span><i class="legend-dot" style="background:#3b82f6"></i>TTFT</span><span><i class="legend-dot" style="background:#06b6d4"></i>Decode</span></div></div>' +
           '<div class="svg-wrap"><svg class="svg-chart" viewBox="0 0 ' + W + ' ' + H + '">' + latGrid + latBars + '</svg></div>' +
         '</div>' +
         '<div class="chart-box">' +
-          '<div class="chart-title"><span>样本生成吞吐 (Output TPS, tok/s)</span><div class="chart-legend"><span><i class="legend-dot" style="background:#22c55e"></i>tok/s</span></div></div>' +
+          '<div class="chart-title"><span>' + esc(t.perfTpsChart) + '</span><div class="chart-legend"><span><i class="legend-dot" style="background:#22c55e"></i>tok/s</span></div></div>' +
           '<div class="svg-wrap"><svg class="svg-chart" viewBox="0 0 ' + W + ' ' + H + '">' + tpsGrid + tpsBars + '</svg></div>' +
         '</div>' +
       '</div>'
@@ -1138,12 +2117,13 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
 
   function buildUsageModuleBarsHtml(usage) {
+    const t = T();
     const entries = Object.entries(usage.byModule || {});
     if (!entries.length) return '';
     const maxTok = Math.max(1, ...entries.map(([, b]) => b.totalTokens || 0));
     return (
       '<div class="chart-box">' +
-        '<div class="chart-title"><span>各模块 Token 消耗分布</span><div class="chart-legend"><span><i class="legend-dot" style="background:#3b82f6"></i>Input</span><span><i class="legend-dot" style="background:#22c55e"></i>Output</span><span><i class="legend-dot" style="background:#a855f7"></i>Reasoning</span></div></div>' +
+        '<div class="chart-title"><span>' + esc(t.usageModChart) + '</span><div class="chart-legend"><span><i class="legend-dot" style="background:#3b82f6"></i>Input</span><span><i class="legend-dot" style="background:#22c55e"></i>Output</span><span><i class="legend-dot" style="background:#a855f7"></i>Reasoning</span></div></div>' +
         entries.map(([mod, b]) => {
           const wIn = ((b.inputTokens / maxTok) * 100).toFixed(1);
           const visOut = Math.max(0, b.outputTokens - b.reasoningTokens);
@@ -1167,11 +2147,13 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
 
   // ---------- Per-Model Panel Renderers ----------
   function renderAuthenticityPanel(m, modelIdx) {
+    const t = T();
     const auth = m.authenticity;
     if (!auth || auth.overallVerdict === 'not_run') {
-      return '<div class="muted small">本次审计未启用真实性与防降智检测模块。</div>';
+      return '<div class="muted small">' + esc(t.authDisabled) + '</div>';
     }
-    const vm = VERDICT_META[auth.overallVerdict] || VERDICT_META.uncertain;
+    const vCls = VERDICT_CLS[auth.overallVerdict] || 'pill-muted';
+    const vLabel = t.verdicts[auth.overallVerdict] || t.verdicts.uncertain;
 
     const dubiasBars = (auth.dubias?.topCandidates || []).slice(0, 6).map((c, idx) => {
       const pct = c.probability !== null ? Math.round(c.probability * 1000) / 10 : 0;
@@ -1190,29 +2172,29 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     const fo = auth.forensics;
     const deg = auth.antiDegradation;
 
-    const degRows = (deg?.tasks || []).map((t, ti) => {
+    const degRows = (deg?.tasks || []).map((task, ti) => {
       const tid = 'deg-' + modelIdx + '-' + ti;
       return (
         '<tr class="probe-row" data-toggle-probe="' + tid + '">' +
-          '<td style="font-weight:600">▸ ' + esc(t.name) + '</td>' +
-          '<td class="mono right">' + t.score + '/100</td>' +
-          '<td><span class="pill ' + (t.passed ? 'pill-ok' : 'pill-fail') + '">' + (t.passed ? 'PASS' : 'FAIL') + '</span></td>' +
-          '<td class="mono right">' + Math.round(t.latencyMs) + ' ms</td>' +
-          '<td class="center">' + (t.reasoningObserved ? '<span class="pill pill-purple">含思考</span>' : '<span class="muted xs">-</span>') + '</td>' +
-          '<td class="xs muted">' + esc(t.diagnostic || t.error || '-') + '</td>' +
+          '<td style="font-weight:600">' + (PRINT_MODE ? '' : '▸ ') + esc(task.name) + '</td>' +
+          '<td class="mono right">' + task.score + '/100</td>' +
+          '<td><span class="pill ' + (task.passed ? 'pill-ok' : 'pill-fail') + '">' + (task.passed ? 'PASS' : 'FAIL') + '</span></td>' +
+          '<td class="mono right">' + Math.round(task.latencyMs) + ' ms</td>' +
+          '<td class="center">' + (task.reasoningObserved ? '<span class="pill pill-purple">' + esc(t.hasReasoning) + '</span>' : '<span class="muted xs">-</span>') + '</td>' +
+          '<td class="xs muted">' + esc(task.diagnostic || task.error || '-') + '</td>' +
         '</tr>' +
-        '<tr class="probe-detail-row" id="detail-' + tid + '"><td colspan="6">' +
+        '<tr class="probe-detail-row' + (PRINT_MODE ? ' print-open' : '') + '" id="detail-' + tid + '"><td colspan="6">' +
           '<div class="evidence-box">' +
             '<div class="assertion-grid">' +
-              (t.assertions || []).map((a) =>
+              (task.assertions || []).map((a) =>
                 '<div class="assertion-item">' +
                   '<div style="display:flex;justify-content:space-between;gap:6px"><strong class="mono">' + esc(a.name) + '</strong><span class="pill ' + (a.passed ? 'pill-ok' : 'pill-fail') + '">' + (a.passed ? 'PASS' : 'FAIL') + '</span></div>' +
-                  '<div class="xs muted">期望: ' + esc(a.expected || '-') + '</div>' +
-                  '<div class="xs">实际: ' + esc(a.actual || '-') + '</div>' +
+                  '<div class="xs muted">' + esc(t.expected) + ': ' + esc(a.expected || '-') + '</div>' +
+                  '<div class="xs">' + esc(t.actual) + ': ' + esc(a.actual || '-') + '</div>' +
                 '</div>'
               ).join('') +
             '</div>' +
-            (t.responseExcerpt ? '<div class="xs muted">模型输出节选</div><pre class="code-pre">' + esc(t.responseExcerpt) + '</pre>' : '') +
+            (!PRINT_MODE && task.responseExcerpt ? '<div class="xs muted">' + esc(t.modelOutputExcerpt) + '</div><pre class="code-pre">' + esc(task.responseExcerpt) + '</pre>' : '') +
           '</div>' +
         '</td></tr>'
       );
@@ -1220,36 +2202,36 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
 
     return (
       '<div class="stack">' +
-        '<div class="subcard" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:16px">' +
-          '<div style="flex:1;min-width:260px">' +
+        '<div class="subcard" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:14px">' +
+          '<div style="flex:1;min-width:240px">' +
             '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-              '<strong>4 维交叉真实性判定</strong>' +
-              '<span class="pill ' + vm.cls + '">' + esc(vm.label) + '</span>' +
+              '<strong>' + esc(t.auth4Layer) + '</strong>' +
+              '<span class="pill ' + vCls + '">' + esc(vLabel) + '</span>' +
             '</div>' +
-            '<p class="small" style="margin:8px 0 6px;color:var(--fg-2)">' + esc(auth.summary) + '</p>' +
+            '<p class="small" style="margin:6px 0 5px;color:var(--fg-2)">' + esc(auth.summary) + '</p>' +
             (auth.reasons?.length ? '<div class="xs" style="color:var(--ok)">' + auth.reasons.map((r) => '✓ ' + esc(r)).join('<br/>') + '</div>' : '') +
-            (auth.warnings?.length ? '<div class="xs" style="color:var(--warn);margin-top:6px">' + auth.warnings.map((w) => '⚠ ' + esc(w)).join('<br/>') + '</div>' : '') +
+            (auth.warnings?.length ? '<div class="xs" style="color:var(--warn);margin-top:5px">' + auth.warnings.map((w) => '⚠ ' + esc(w)).join('<br/>') + '</div>' : '') +
           '</div>' +
           '<div style="text-align:right">' +
-            '<div class="mono" style="font-size:32px;font-weight:800;line-height:1">' + auth.confidenceScore + '<span class="small muted">/100</span></div>' +
-            '<div class="xs muted" style="margin-top:4px">综合可信指数</div>' +
+            '<div class="mono" style="font-size:28px;font-weight:800;line-height:1">' + auth.confidenceScore + '<span class="small muted">/100</span></div>' +
+            '<div class="xs muted" style="margin-top:4px">' + esc(t.confidenceIndex) + '</div>' +
           '</div>' +
         '</div>' +
 
         '<div class="grid-2">' +
           '<div class="subcard">' +
             '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
-              '<strong>Layer 1 · Dubias 84 模型行为指纹</strong>' +
+              '<strong>' + esc(t.layer1Title) + '</strong>' +
               (auth.dubias ? '<span class="pill ' + (auth.dubias.expectedMatch === 'match' ? 'pill-ok' : auth.dubias.expectedMatch === 'mismatch' ? 'pill-fail' : 'pill-muted') + '">' + esc(auth.dubias.expectedMatch.toUpperCase()) + '</span>' : '') +
             '</div>' +
             (auth.dubias
-              ? '<div class="xs muted mono" style="margin-bottom:8px">预期类: ' + esc(auth.dubias.expectedCategory || '未收录') + ' · 有效样本: ' + auth.dubias.usedOutputs + '</div>' + dubiasBars
-              : '<div class="xs muted">未运行</div>') +
+              ? '<div class="xs muted mono" style="margin-bottom:6px">' + esc(t.expectedClass) + ': ' + esc(auth.dubias.expectedCategory || t.notInBank) + ' · ' + esc(t.validSamples) + ': ' + auth.dubias.usedOutputs + '</div>' + dubiasBars
+              : '<div class="xs muted">' + esc(t.notRun) + '</div>') +
             (mt
-              ? '<div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">' +
-                  '<div style="display:flex;justify-content:space-between;align-items:center"><strong class="small">ModelTrace v6 开集检验 (22 模型库)</strong>' +
+              ? '<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">' +
+                  '<div style="display:flex;justify-content:space-between;align-items:center"><strong class="small">' + esc(t.mtOpenSetTitle) + '</strong>' +
                   '<span class="pill ' + (mt.acceptedModel ? 'pill-ok' : 'pill-muted') + '">' + esc(mt.acceptedModel || 'OPEN-SET REJECTED') + '</span></div>' +
-                  '<div class="xs muted mono" style="margin-top:5px">Top-1: ' + esc(mt.prediction) + ' (' + fmtPct(mt.probability, true) + ') · 未知/库外概率: ' + fmtPct(mt.unknownProbability, true) + '</div>' +
+                  '<div class="xs muted mono" style="margin-top:4px">Top-1: ' + esc(mt.prediction) + ' (' + fmtPct(mt.probability, true) + ') · ' + esc(t.unknownProb) + ': ' + fmtPct(mt.unknownProbability, true) + '</div>' +
                 '</div>'
               : '') +
           '</div>' +
@@ -1257,26 +2239,26 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
           '<div class="subcard stack">' +
             '<div>' +
               '<div style="display:flex;justify-content:space-between;align-items:center">' +
-                '<strong>Layer 2 · 自适应贝叶斯分词器探针</strong>' +
-                (tok ? '<span class="pill ' + (tok.claimCheck?.status === 'consistent' ? 'pill-ok' : tok.claimCheck?.status === 'inconsistent' ? 'pill-fail' : 'pill-muted') + '">' + esc((tok.claimCheck?.status || tok.status).toUpperCase()) + '</span>' : '<span class="pill pill-muted">未运行</span>') +
+                '<strong>' + esc(t.layer2Title) + '</strong>' +
+                (tok ? '<span class="pill ' + (tok.claimCheck?.status === 'consistent' ? 'pill-ok' : tok.claimCheck?.status === 'inconsistent' ? 'pill-fail' : 'pill-muted') + '">' + esc((tok.claimCheck?.status || tok.status).toUpperCase()) + '</span>' : '<span class="pill pill-muted">' + esc(t.notRun) + '</span>') +
               '</div>' +
               (tok
-                ? '<div class="xs mono" style="margin-top:6px;line-height:1.7">' +
-                    '识别结果: <strong>' + (tok.verdictKind === 'unknown' ? '专有/非开源分词器' : esc(tok.topClassSeries + ' (' + tok.topLab + ')')) + '</strong><br/>' +
-                    '首尾基线 Token: ' + esc((tok.baselineTokens || []).join(' / ')) + (tok.baselineDrift ? ' <span class="pill pill-warn">基线漂移</span>' : ' <span class="muted">(稳定)</span>') + '<br/>' +
-                    '估算隐式系统提示注入开销: <strong>' + (tok.estimatedHiddenOverheadTokens ?? 0) + ' tokens</strong>' +
+                ? '<div class="xs mono" style="margin-top:6px;line-height:1.65">' +
+                    esc(t.tokResult) + ': <strong>' + (tok.verdictKind === 'unknown' ? esc(t.proprietaryTok) : esc(tok.topClassSeries + ' (' + tok.topLab + ')')) + '</strong><br/>' +
+                    esc(t.tokBaseline) + ': ' + esc((tok.baselineTokens || []).join(' / ')) + (tok.baselineDrift ? ' <span class="pill pill-warn">' + esc(t.tokDrift) + '</span>' : ' <span class="muted">' + esc(t.tokStable) + '</span>') + '<br/>' +
+                    esc(t.tokOverhead) + ': <strong>' + (tok.estimatedHiddenOverheadTokens ?? 0) + ' tokens</strong>' +
                   '</div>'
-                : '<div class="xs muted" style="margin-top:6px">在标准/深度模式下运行以检测真实分词器与隐藏 Prompt 开销。</div>') +
+                : '<div class="xs muted" style="margin-top:6px">' + esc(t.tokSkippedHint) + '</div>') +
             '</div>' +
-            '<div style="padding-top:12px;border-top:1px solid var(--border)">' +
-              '<strong>Layer 3 · 协议与密码学签名取证</strong>' +
-              '<div class="xs mono" style="margin-top:6px;line-height:1.8">' +
-                '回传模型 ID: <strong>' + esc((fo?.reportedModelsObserved || []).join(', ') || '-') + '</strong> ' +
-                (fo?.modelEchoMatchesRequested ? '<span class="pill pill-ok">一致</span>' : '<span class="pill pill-warn">存在差异</span>') + '<br/>' +
-                'Thinking 签名篡改取证: <span class="pill ' + (PROBE_PILL[fo?.signatureIntegrityStatus] || 'pill-muted') + '">' + esc((fo?.signatureIntegrityStatus || 'N/A').toUpperCase()) + '</span>' +
+            '<div style="padding-top:10px;border-top:1px solid var(--border)">' +
+              '<strong>' + esc(t.layer3Title) + '</strong>' +
+              '<div class="xs mono" style="margin-top:6px;line-height:1.75">' +
+                esc(t.echoedModel) + ': <strong>' + esc((fo?.reportedModelsObserved || []).join(', ') || '-') + '</strong> ' +
+                (fo?.modelEchoMatchesRequested ? '<span class="pill pill-ok">' + esc(t.consistent) + '</span>' : '<span class="pill pill-warn">' + esc(t.differs) + '</span>') + '<br/>' +
+                esc(t.sigForensics) + ': <span class="pill ' + (PROBE_PILL[fo?.signatureIntegrityStatus] || 'pill-muted') + '">' + esc((fo?.signatureIntegrityStatus || 'N/A').toUpperCase()) + '</span>' +
                 (fo?.signatureIntegrityDetail ? ' <span class="muted">' + esc(fo.signatureIntegrityDetail) + '</span>' : '') + '<br/>' +
-                'Thinking 回放计量: <span class="muted">' + esc(fo?.thinkingDropDetail || '-') + '</span><br/>' +
-                '代理伪流式缓冲告警: <strong>' + (fo?.proxyBufferingIncidents ?? 0) + '</strong> 次' +
+                esc(t.thinkingReplay) + ': <span class="muted">' + esc(fo?.thinkingDropDetail || '-') + '</span><br/>' +
+                esc(t.bufferingAlerts) + ': <strong>' + (fo?.proxyBufferingIncidents ?? 0) + '</strong>' + (t.timesUnit ? ' ' + esc(t.timesUnit) : '') +
               '</div>' +
             '</div>' +
           '</div>' +
@@ -1284,13 +2266,13 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
 
         (deg
           ? '<div class="subcard">' +
-              '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">' +
-                '<strong>Layer 4 · 确定性防降智能力体检 (程序化判分)</strong>' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
+                '<strong>' + esc(t.layer4Title) + '</strong>' +
                 '<span class="pill ' + (deg.overallScore >= 80 ? 'pill-ok' : deg.overallScore >= 60 ? 'pill-warn' : 'pill-fail') + ' mono">' + deg.overallScore + '/100 (' + deg.passedCount + '/' + deg.totalCount + ' PASS)</span>' +
               '</div>' +
               '<div class="table-wrap">' +
                 '<table>' +
-                  '<thead><tr><th>评测任务 (点击展开判分细节)</th><th class="right">得分</th><th>状态</th><th class="right">耗时</th><th class="center">思考链</th><th>诊断</th></tr></thead>' +
+                  '<thead><tr><th>' + esc(t.colTask) + '</th><th class="right">' + esc(t.colScore) + '</th><th>' + esc(t.colStatus) + '</th><th class="right">' + esc(t.colLatency) + '</th><th class="center">' + esc(t.colReasoning) + '</th><th>' + esc(t.colDiag) + '</th></tr></thead>' +
                   '<tbody>' + degRows + '</tbody>' +
                 '</table>' +
               '</div>' +
@@ -1301,41 +2283,44 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
 
   function renderProtocolPanel(m, modelIdx) {
+    const t = T();
     const surfaces = m.protocolSummary?.surfaces || [];
-    if (!surfaces.length) return '<div class="muted small">本次审计未启用多协议兼容性矩阵。</div>';
+    if (!surfaces.length) return '<div class="muted small">' + esc(t.protoDisabled) + '</div>';
 
     const pfp = m.protocolSummary?.providerFingerprint;
     const mm = m.protocolSummary?.multimodalMatrix;
 
     const mmPill = (st) => {
-      if (st === 'pass') return '<span class="pill pill-ok">PASS 真实识别</span>';
-      if (st === 'silent_drop') return '<span class="pill pill-fail">🚨 200 静默丢附件</span>';
+      if (st === 'pass') return '<span class="pill pill-ok">' + esc(t.mmPass) + '</span>';
+      if (st === 'silent_drop') return '<span class="pill pill-fail">' + esc(t.mmSilentPill) + '</span>';
       if (st === 'fail') return '<span class="pill pill-fail">FAIL</span>';
-      if (st === 'unsupported') return '<span class="pill pill-muted">显式不支持(4xx)</span>';
-      return '<span class="pill pill-muted">未测</span>';
+      if (st === 'unsupported') return '<span class="pill pill-muted">' + esc(t.mmUnsup) + '</span>';
+      return '<span class="pill pill-muted">' + esc(t.mmSkip) + '</span>';
     };
 
     const providerAndMultimodalHtml = (pfp || mm)
-      ? '<div class="grid-2">' +
+      ? '<div class="grid-2 print-stack">' +
           (pfp
             ? '<div class="subcard">' +
                 '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">' +
-                  '<strong>🌐 上游供应商协议特征画像</strong>' +
+                  '<strong>' + esc(t.providerFpTitle) + '</strong>' +
                   '<span class="pill pill-cyan mono">' + esc(pfp.primaryMatch.name) + ' (' + pfp.primaryMatch.confidencePct + '%)</span>' +
                 '</div>' +
-                '<div class="xs" style="color:var(--fg-2);margin-bottom:10px">' + esc(pfp.upstreamBackendGuess) + '</div>' +
-                (pfp.candidates || []).slice(0, 4).map((c) =>
+                '<div class="xs" style="color:var(--fg-2);margin-bottom:8px">' + esc(pfp.upstreamBackendGuess) + '</div>' +
+                (pfp.candidates || []).slice(0, PRINT_MODE ? 8 : 4).map((c) =>
                   '<div class="bar-row">' +
                     '<span class="xs" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(c.name) + '">' + esc(c.name) + '</span>' +
                     '<div class="bar-track"><div class="bar-fill" style="width:' + Math.min(100, c.confidencePct) + '%"></div></div>' +
                     '<span class="mono right xs">' + c.confidencePct + '%</span>' +
                   '</div>'
                 ).join('') +
-                ((pfp.candidates || []).length > 4
+                (!PRINT_MODE && (pfp.candidates || []).length > 4
                   ? '<details style="margin-top:6px">' +
-                      '<summary class="xs" style="cursor:pointer;color:var(--accent);user-select:none">展开其余 ' + ((pfp.candidates || []).length - 4) + ' 个供应商画像（共 ' + (pfp.candidates || []).length + ' 项） ▾</summary>' +
+                      '<summary class="xs" style="cursor:pointer;color:var(--accent);user-select:none">' +
+                        esc(t.expandMoreProviders.replace('{n}', String(pfp.candidates.length - 4)).replace('{t}', String(pfp.candidates.length))) +
+                      '</summary>' +
                       '<div style="margin-top:6px">' +
-                        (pfp.candidates || []).slice(4).map((c) =>
+                        pfp.candidates.slice(4).map((c) =>
                           '<div class="bar-row">' +
                             '<span class="xs" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(c.name) + '">' + esc(c.name) + '</span>' +
                             '<div class="bar-track"><div class="bar-fill" style="width:' + Math.min(100, c.confidencePct) + '%"></div></div>' +
@@ -1346,7 +2331,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
                     '</details>'
                   : '') +
                 (pfp.candidates?.[0]?.matchedSignals?.length
-                  ? '<div class="xs muted" style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);line-height:1.65">' +
+                  ? '<div class="xs muted" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);line-height:1.6">' +
                       pfp.candidates[0].matchedSignals.slice(0, 5).map((s) => '• ' + esc(s)).join('<br/>') +
                     '</div>'
                   : '') +
@@ -1355,20 +2340,20 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
           (mm
             ? '<div class="subcard">' +
                 '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">' +
-                  '<strong>🖼️ 跨协议多模态与附件矩阵 (防 HTTP 200 静默丢图)</strong>' +
+                  '<strong>' + esc(t.mmTitle) + '</strong>' +
                   (mm.silentDropDetected
-                    ? '<span class="pill pill-fail">检出静默丢附件!</span>'
+                    ? '<span class="pill pill-fail">' + esc(t.mmSilentDrop) + '</span>'
                     : mm.crossProtocolInconsistency
-                      ? '<span class="pill pill-warn">跨协议能力不一致</span>'
-                      : '<span class="pill pill-ok">无静默丢图</span>') +
+                      ? '<span class="pill pill-warn">' + esc(t.mmInconsistent) + '</span>'
+                      : '<span class="pill pill-ok">' + esc(t.mmClean) + '</span>') +
                 '</div>' +
                 '<div class="table-wrap">' +
                   '<table>' +
-                    '<thead><tr><th>协议面</th><th class="center">单图 OCR</th><th class="center">多图顺序</th><th class="center">PDF 附件</th></tr></thead>' +
+                    '<thead><tr><th>' + esc(t.colSurface) + '</th><th class="center">' + esc(t.colSingleOcr) + '</th><th class="center">' + esc(t.colMultiImg) + '</th><th class="center">' + esc(t.colPdf) + '</th></tr></thead>' +
                     '<tbody>' +
                       (mm.rows || []).filter((r) => r.supported).map((r) =>
                         '<tr>' +
-                          '<td class="mono xs">' + esc(r.surface) + '</td>' +
+                          '<td class="mono xs nowrap">' + esc(r.surface) + '</td>' +
                           '<td class="center">' + mmPill(r.singleImageOcr) + '</td>' +
                           '<td class="center">' + mmPill(r.multiImage) + '</td>' +
                           '<td class="center">' + mmPill(r.pdfDocument) + '</td>' +
@@ -1390,30 +2375,31 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:6px">' +
           '<strong class="small">' + esc(sf.label.split(' (')[0]) + '</strong>' +
           '<span class="pill ' + (!sf.supported ? 'pill-muted' : (sf.compatibilityScore ?? 0) >= 95 ? 'pill-ok' : (sf.compatibilityScore ?? 0) >= 75 ? 'pill-warn' : 'pill-fail') + ' mono">' +
-            (sf.supported ? (sf.compatibilityScore ?? '-') + '%' : '不支持') +
+            (sf.supported ? (sf.compatibilityScore ?? '-') + '%' : esc(t.unsupported)) +
           '</span>' +
         '</div>' +
-        '<div class="xs muted mono" style="margin-top:6px">PASS ' + sf.passed + ' · WARN ' + sf.warned + ' · FAIL ' + sf.failed + ' · UNSUP ' + sf.unsupported + '</div>' +
+        '<div class="xs muted mono" style="margin-top:5px">PASS ' + sf.passed + ' · WARN ' + sf.warned + ' · FAIL ' + sf.failed + ' · UNSUP ' + sf.unsupported + '</div>' +
       '</div>'
     )).join('');
 
     const allProbeRows = surfaces.map((sf, si) => {
       const rows = (sf.probes || []).map((p, pi) => {
         const pid = 'm' + modelIdx + '-s' + si + '-p' + pi;
+        const openInPrint = PRINT_MODE && (p.status === 'fail' || p.status === 'warn' || sf.surface === 'harness');
         return (
           '<tr class="probe-row" data-toggle-probe="' + pid + '" data-probe-status="' + esc(p.status) + '">' +
-            '<td class="mono" style="font-weight:600">▸ ' + esc(p.id) + '<div class="xs muted" style="font-weight:400">' + esc(p.name) + '</div></td>' +
+            '<td class="mono" style="font-weight:600">' + (PRINT_MODE ? '' : '▸ ') + esc(p.id) + '<div class="xs muted" style="font-weight:400">' + esc(p.name) + '</div></td>' +
             '<td><span class="pill pill-muted">' + esc(p.category) + '</span></td>' +
             '<td><span class="pill ' + (PROBE_PILL[p.status] || 'pill-muted') + '">' + esc(p.status.toUpperCase()) + '</span></td>' +
             '<td class="right mono">' + p.latencyMs + ' ms</td>' +
             '<td class="xs" style="max-width:420px;word-break:break-word">' + esc(p.diagnostic || '-') + '</td>' +
           '</tr>' +
-          '<tr class="probe-detail-row" id="detail-' + pid + '" data-probe-detail-status="' + esc(p.status) + '"><td colspan="5">' + renderProbeEvidenceHtml(p) + '</td></tr>'
+          '<tr class="probe-detail-row' + (openInPrint ? ' print-open' : '') + '" id="detail-' + pid + '" data-probe-detail-status="' + esc(p.status) + '"><td colspan="5">' + renderProbeEvidenceHtml(p, PRINT_MODE) + '</td></tr>'
         );
       }).join('');
 
       return (
-        '<details class="mc-details" ' + (sf.supported ? 'open' : '') + '>' +
+        '<details class="mc-details" ' + (sf.supported || PRINT_MODE ? 'open' : '') + '>' +
           '<summary>' +
             '<span>' + esc(sf.label) + ' <span class="pill ' + (sf.supported ? 'pill-ok' : 'pill-muted') + ' mono">' + (sf.supported ? 'SUPPORTED ' + (sf.compatibilityScore ?? '-') + '%' : 'UNSUPPORTED') + '</span></span>' +
             '<span class="xs muted mono">PASS ' + sf.passed + ' / WARN ' + sf.warned + ' / FAIL ' + sf.failed + '</span>' +
@@ -1421,7 +2407,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
           '<div class="details-body" style="padding:0">' +
             '<div class="table-wrap" style="border:none;border-radius:0">' +
               '<table>' +
-                '<thead><tr><th>探针 (点击展开原始报文)</th><th>类别</th><th>状态</th><th class="right">耗时</th><th>诊断摘要</th></tr></thead>' +
+                '<thead><tr><th>' + esc(t.colProbe) + '</th><th>' + esc(t.colCategory) + '</th><th>' + esc(t.colStatus) + '</th><th class="right">' + esc(t.colLatency) + '</th><th>' + esc(t.colDiag) + '</th></tr></thead>' +
                 '<tbody>' + rows + '</tbody>' +
               '</table>' +
             '</div>' +
@@ -1435,11 +2421,11 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
         providerAndMultimodalHtml +
         '<div class="grid-4">' + surfaceCards + '</div>' +
         '<div class="filter-group" data-proto-filter-group="' + modelIdx + '">' +
-          '<button type="button" class="chip active" data-pfilter="all">全部探针</button>' +
-          '<button type="button" class="chip" data-pfilter="fail">仅看 FAIL</button>' +
-          '<button type="button" class="chip" data-pfilter="warn">仅看 WARN</button>' +
-          '<button type="button" class="chip" data-pfilter="pass">仅看 PASS</button>' +
-          '<button type="button" class="chip" data-pfilter="unsupported">不支持 / 跳过</button>' +
+          '<button type="button" class="chip active" data-pfilter="all">' + esc(t.allProbes) + '</button>' +
+          '<button type="button" class="chip" data-pfilter="fail">' + esc(t.onlyFail) + '</button>' +
+          '<button type="button" class="chip" data-pfilter="warn">' + esc(t.onlyWarn) + '</button>' +
+          '<button type="button" class="chip" data-pfilter="pass">' + esc(t.onlyPass) + '</button>' +
+          '<button type="button" class="chip" data-pfilter="unsupported">' + esc(t.onlyUnsup) + '</button>' +
         '</div>' +
         allProbeRows +
       '</div>'
@@ -1447,9 +2433,11 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
 
   function renderStabilityPanel(m) {
+    const t = T();
     const stab = m.stability;
-    if (!stab) return '<div class="muted small">本次审计未启用 API 稳定性与并发压测模块。</div>';
-    const sm = STABILITY_META[stab.verdict] || STABILITY_META.stable;
+    if (!stab) return '<div class="muted small">' + esc(t.stabDisabled) + '</div>';
+    const sCls = STABILITY_CLS[stab.verdict] || 'pill-ok';
+    const sLabel = t.stability[stab.verdict] || t.stability.stable;
 
     const statusPills = Object.entries(stab.httpStatusCounts || {}).map(([code, cnt]) => {
       const cls = code === '200' ? 'pill-ok' : code === '429' ? 'pill-warn' : 'pill-fail';
@@ -1458,58 +2446,58 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
 
     const probeRows = (stab.probes || []).map((p) => (
       '<tr>' +
-        '<td class="mono">#' + p.index + '</td>' +
-        '<td><span class="pill ' + (p.phase === 'burst' ? 'pill-purple' : 'pill-accent') + ' mono">' + (p.phase === 'burst' ? '并发 W' + p.wave + '·#' + p.slot : '串行基线') + '</span></td>' +
-        '<td><span class="pill ' + (p.ok ? 'pill-ok' : 'pill-fail') + ' mono">' + (p.ok ? 'OK ' + p.httpStatus : 'FAIL ' + (p.httpStatus || 'ERR')) + '</span></td>' +
+        '<td class="mono nowrap">#' + p.index + '</td>' +
+        '<td class="nowrap"><span class="pill ' + (p.phase === 'burst' ? 'pill-purple' : 'pill-accent') + ' mono">' + (p.phase === 'burst' ? 'W' + p.wave + '·#' + p.slot : esc(t.seqBaseline)) + '</span></td>' +
+        '<td class="nowrap"><span class="pill ' + (p.ok ? 'pill-ok' : 'pill-fail') + ' mono">' + (p.ok ? 'OK ' + p.httpStatus : 'FAIL ' + (p.httpStatus || 'ERR')) + '</span></td>' +
         '<td class="right mono">' + fmtMsCompact(p.ttftMs) + '</td>' +
         '<td class="right mono">' + fmtMsCompact(p.tpotMs) + '</td>' +
         '<td class="right mono">' + fmtMsCompact(p.totalMs) + '</td>' +
         '<td class="right mono">' + fmtMsCompact(p.maxChunkStallMs) + '</td>' +
-        '<td class="mono xs">' + esc(p.reportedModel || '-') + '</td>' +
-        '<td class="xs" style="color:' + (p.error ? 'var(--fail)' : 'var(--muted)') + '">' + esc(p.error || (p.proxyBufferingDetected ? '代理缓冲' : '完整流式')) + '</td>' +
+        '<td class="mono xs nowrap">' + esc(p.reportedModel || '-') + '</td>' +
+        '<td class="xs" style="color:' + (p.error ? 'var(--fail)' : 'var(--muted)') + '">' + esc(p.error || (p.proxyBufferingDetected ? t.buffered : t.cleanStream)) + '</td>' +
       '</tr>'
     )).join('');
 
     return (
       '<div class="stack">' +
-        '<div class="subcard" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:14px">' +
+        '<div class="subcard" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">' +
           '<div>' +
             '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-              '<strong>API 稳定性与并发压测评估</strong>' +
-              '<span class="pill ' + sm.cls + '">' + esc(sm.label) + '</span>' +
-              '<span class="pill pill-muted mono">协议 ' + esc(stab.protocolUsed) + ' · ' + stab.sequentialCount + ' 串行 + ' + stab.burstWaveCount + '×' + stab.concurrency + ' 并发</span>' +
+              '<strong>' + esc(t.stabTitle) + '</strong>' +
+              '<span class="pill ' + sCls + '">' + esc(sLabel) + '</span>' +
+              '<span class="pill pill-muted mono">' + esc(t.protoLabel) + ' ' + esc(stab.protocolUsed) + ' · ' + stab.sequentialCount + ' ' + esc(t.seqWord) + ' + ' + stab.burstWaveCount + '×' + stab.concurrency + ' ' + esc(t.burstWord) + '</span>' +
             '</div>' +
-            '<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">' + statusPills + '</div>' +
+            '<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">' + statusPills + '</div>' +
             (stab.warnings?.length
-              ? '<div class="xs" style="color:var(--warn);margin-top:8px">' + stab.warnings.map((w) => '⚠ ' + esc(w)).join('<br/>') + '</div>'
-              : '<div class="xs" style="color:var(--ok);margin-top:8px">✓ 串行与并发波次均保持高可用，未触发 429 限流、5xx 故障、断流或动态切流。</div>') +
+              ? '<div class="xs" style="color:var(--warn);margin-top:6px">' + stab.warnings.map((w) => '⚠ ' + esc(w)).join('<br/>') + '</div>'
+              : '<div class="xs" style="color:var(--ok);margin-top:6px">' + esc(t.stabClean) + '</div>') +
           '</div>' +
-          '<div style="display:flex;gap:18px;align-items:center">' +
-            '<div style="text-align:right"><div class="mono" style="font-size:28px;font-weight:800;line-height:1">' + stab.availabilityPct.toFixed(1) + '%</div><div class="xs muted">可用率 SLA (' + stab.successCount + '/' + stab.totalRequests + ')</div></div>' +
-            '<div style="text-align:right"><div class="mono" style="font-size:28px;font-weight:800;line-height:1;color:var(--accent)">' + stab.stabilityScore + '</div><div class="xs muted">稳定性得分</div></div>' +
+          '<div style="display:flex;gap:16px;align-items:center">' +
+            '<div style="text-align:right"><div class="mono" style="font-size:24px;font-weight:800;line-height:1">' + stab.availabilityPct.toFixed(1) + '%</div><div class="xs muted">' + esc(t.slaAvail) + ' (' + stab.successCount + '/' + stab.totalRequests + ')</div></div>' +
+            '<div style="text-align:right"><div class="mono" style="font-size:24px;font-weight:800;line-height:1;color:var(--accent)">' + stab.stabilityScore + '</div><div class="xs muted">' + esc(t.stabScoreLbl) + '</div></div>' +
           '</div>' +
         '</div>' +
 
         '<div class="grid-4">' +
           '<div class="subcard">' +
-            '<div class="xs muted">串行 vs 并发 TTFT P50</div>' +
-            '<div class="mono" style="font-size:15px;font-weight:700;margin-top:4px">' + fmtMsCompact(stab.baselineTtftMs?.p50) + ' → ' + fmtMsCompact(stab.burstTtftMs?.p50) + '</div>' +
-            '<div class="xs muted mono" style="margin-top:3px">退化倍数: <strong>' + (stab.ttftDegradationRatio !== null ? stab.ttftDegradationRatio + 'x' : '-') + '</strong> · 抖动 CV ' + (stab.ttftJitterCvPct !== null ? stab.ttftJitterCvPct + '%' : '-') + '</div>' +
+            '<div class="xs muted">' + esc(t.seqVsBurstTtft) + '</div>' +
+            '<div class="mono" style="font-size:14px;font-weight:700;margin-top:4px">' + fmtMsCompact(stab.baselineTtftMs?.p50) + ' → ' + fmtMsCompact(stab.burstTtftMs?.p50) + '</div>' +
+            '<div class="xs muted mono" style="margin-top:3px">' + esc(t.degradeRatio) + ': <strong>' + (stab.ttftDegradationRatio !== null ? stab.ttftDegradationRatio + 'x' : '-') + '</strong> · ' + esc(t.jitterCv) + ' ' + (stab.ttftJitterCvPct !== null ? stab.ttftJitterCvPct + '%' : '-') + '</div>' +
           '</div>' +
           '<div class="subcard">' +
-            '<div class="xs muted">串行 vs 并发 TPOT P50</div>' +
-            '<div class="mono" style="font-size:15px;font-weight:700;margin-top:4px">' + fmtMsCompact(stab.baselineTpotMs?.p50) + ' → ' + fmtMsCompact(stab.burstTpotMs?.p50) + '</div>' +
-            '<div class="xs muted mono" style="margin-top:3px">退化倍数: <strong>' + (stab.tpotDegradationRatio !== null ? stab.tpotDegradationRatio + 'x' : '-') + '</strong> · 并发聚合 ' + (stab.aggregateBurstTps ?? '-') + ' tok/s</div>' +
+            '<div class="xs muted">' + esc(t.seqVsBurstTpot) + '</div>' +
+            '<div class="mono" style="font-size:14px;font-weight:700;margin-top:4px">' + fmtMsCompact(stab.baselineTpotMs?.p50) + ' → ' + fmtMsCompact(stab.burstTpotMs?.p50) + '</div>' +
+            '<div class="xs muted mono" style="margin-top:3px">' + esc(t.degradeRatio) + ': <strong>' + (stab.tpotDegradationRatio !== null ? stab.tpotDegradationRatio + 'x' : '-') + '</strong> · ' + esc(t.burstAgg) + ' ' + (stab.aggregateBurstTps ?? '-') + ' tok/s</div>' +
           '</div>' +
           '<div class="subcard">' +
-            '<div class="xs muted">错误与限流统计</div>' +
-            '<div class="mono" style="font-size:14px;font-weight:700;margin-top:4px">429: ' + stab.rateLimitCount + ' · 5xx: ' + stab.serverErrorCount + ' · 超时: ' + stab.timeoutCount + '</div>' +
-            '<div class="xs muted mono" style="margin-top:3px">最长连败: ' + stab.maxConsecutiveFailures + ' · 断流/空响: ' + stab.incompleteStreamCount + '/' + stab.emptyResponseCount + '</div>' +
+            '<div class="xs muted">' + esc(t.errRateStats) + '</div>' +
+            '<div class="mono" style="font-size:13px;font-weight:700;margin-top:4px">429: ' + stab.rateLimitCount + ' · 5xx: ' + stab.serverErrorCount + ' · ' + esc(t.timeoutWord) + ': ' + stab.timeoutCount + '</div>' +
+            '<div class="xs muted mono" style="margin-top:3px">' + esc(t.maxStreak) + ': ' + stab.maxConsecutiveFailures + ' · ' + esc(t.dropEmpty) + ': ' + stab.incompleteStreamCount + '/' + stab.emptyResponseCount + '</div>' +
           '</div>' +
           '<div class="subcard">' +
-            '<div class="xs muted">流式卡顿与路由一致性</div>' +
-            '<div class="mono" style="font-size:15px;font-weight:700;margin-top:4px">最大卡顿 ' + fmtMsCompact(stab.maxChunkStallMs) + '</div>' +
-            '<div class="xs muted" style="margin-top:3px">' + (stab.routingDriftDetected ? '<span class="pill pill-fail">检测到动态切流!</span>' : '回传模型稳定 (' + esc((stab.observedModels || []).join(', ') || '-') + ')') + '</div>' +
+            '<div class="xs muted">' + esc(t.stallRouting) + '</div>' +
+            '<div class="mono" style="font-size:14px;font-weight:700;margin-top:4px">' + esc(t.maxStall) + ' ' + fmtMsCompact(stab.maxChunkStallMs) + '</div>' +
+            '<div class="xs muted" style="margin-top:3px">' + (stab.routingDriftDetected ? '<span class="pill pill-fail">' + esc(t.routingDrift) + '</span>' : esc(t.modelStable) + ' (' + esc((stab.observedModels || []).join(', ') || '-') + ')') + '</div>' +
           '</div>' +
         '</div>' +
 
@@ -1517,7 +2505,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
 
         '<div class="table-wrap">' +
           '<table>' +
-            '<thead><tr><th>#</th><th>阶段 / 波次</th><th>状态</th><th class="right">TTFT</th><th class="right">TPOT</th><th class="right">总耗时</th><th class="right">最大卡顿</th><th>回传模型</th><th>备注 / 错误</th></tr></thead>' +
+            '<thead><tr><th>#</th><th>' + esc(t.colPhase) + '</th><th>' + esc(t.colStatus) + '</th><th class="right">TTFT</th><th class="right">TPOT</th><th class="right">' + esc(t.colTotalMs) + '</th><th class="right">' + esc(t.colMaxStall) + '</th><th>' + esc(t.colEchoModel) + '</th><th>' + esc(t.colNotes) + '</th></tr></thead>' +
             '<tbody>' + probeRows + '</tbody>' +
           '</table>' +
         '</div>' +
@@ -1526,20 +2514,21 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
 
   function renderBoundaryPanel(m) {
+    const t = T();
     const b = m.boundary;
-    if (!b) return '<div class="muted small">本次审计未启用边界与超长上下文防截断模块。</div>';
+    if (!b) return '<div class="muted small">' + esc(t.bndDisabled) + '</div>';
 
-    const tierRows = (b.contextTiers || []).map((t) => (
+    const tierRows = (b.contextTiers || []).map((tier) => (
       '<tr>' +
-        '<td class="mono" style="font-weight:700">' + Math.round(t.targetTokens / 1000) + 'k tok</td>' +
-        '<td class="right mono muted">' + fmtNum(t.estimatedInputTokens) + '</td>' +
-        '<td class="right mono">' + (t.reportedInputTokens !== undefined ? fmtNum(t.reportedInputTokens) : '-') + '</td>' +
-        '<td class="right mono" style="color:' + (t.silentTruncationSuspected ? 'var(--fail);font-weight:700' : 'var(--fg-2)') + '">' + (t.inputRatio !== undefined ? t.inputRatio + 'x' : '-') + '</td>' +
-        '<td class="center">' + (t.headNeedleFound ? '✅' : '❌') + '</td>' +
-        '<td class="center">' + (t.middleNeedleFound ? '✅' : '❌') + '</td>' +
-        '<td class="center">' + (t.tailNeedleFound ? '✅' : '❌') + '</td>' +
-        '<td class="right mono">' + fmtMsCompact(t.ttftMs) + '</td>' +
-        '<td class="right mono">' + fmtMsCompact(t.latencyMs) + '</td>' +
+        '<td class="mono" style="font-weight:700">' + Math.round(tier.targetTokens / 1000) + 'k tok</td>' +
+        '<td class="right mono muted">' + fmtNum(tier.estimatedInputTokens) + '</td>' +
+        '<td class="right mono">' + (tier.reportedInputTokens !== undefined ? fmtNum(tier.reportedInputTokens) : '-') + '</td>' +
+        '<td class="right mono" style="color:' + (tier.silentTruncationSuspected ? 'var(--fail);font-weight:700' : 'var(--fg-2)') + '">' + (tier.inputRatio !== undefined ? tier.inputRatio + 'x' : '-') + '</td>' +
+        '<td class="center">' + (tier.headNeedleFound ? '✅' : '❌') + '</td>' +
+        '<td class="center">' + (tier.middleNeedleFound ? '✅' : '❌') + '</td>' +
+        '<td class="center">' + (tier.tailNeedleFound ? '✅' : '❌') + '</td>' +
+        '<td class="right mono">' + fmtMsCompact(tier.ttftMs) + '</td>' +
+        '<td class="right mono">' + fmtMsCompact(tier.latencyMs) + '</td>' +
       '</tr>'
     )).join('');
 
@@ -1554,45 +2543,46 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
 
     return (
       '<div class="stack">' +
-        '<div class="subcard" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:14px">' +
+        '<div class="subcard" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">' +
           '<div>' +
             '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-              '<strong>极限边界与超长上下文防截断评估</strong>' +
+              '<strong>' + esc(t.bndTitle) + '</strong>' +
               '<span class="pill ' + (PROBE_PILL[b.status] || 'pill-muted') + '">' + esc(b.status.toUpperCase()) + '</span>' +
-              '<span class="pill pill-muted mono">协议 ' + esc(b.protocolUsed) + '</span>' +
+              '<span class="pill pill-muted mono">' + esc(t.protoLabel) + ' ' + esc(b.protocolUsed) + '</span>' +
             '</div>' +
             (b.warnings?.length
-              ? '<div class="xs" style="color:var(--warn);margin-top:8px">' + b.warnings.map((w) => '⚠ ' + esc(w)).join('<br/>') + '</div>'
-              : '<div class="xs" style="color:var(--ok);margin-top:8px">✓ 超长上下文三段针召回、主动超时恢复、输出截断信号及 Unicode 转义边界全部正常。</div>') +
+              ? '<div class="xs" style="color:var(--warn);margin-top:6px">' + b.warnings.map((w) => '⚠ ' + esc(w)).join('<br/>') + '</div>'
+              : '<div class="xs" style="color:var(--ok);margin-top:6px">' + esc(t.bndClean) + '</div>') +
           '</div>' +
-          '<div style="text-align:right"><div class="mono" style="font-size:28px;font-weight:800;line-height:1;color:var(--cyan)">' + b.score + '<span class="small muted">/100</span></div><div class="xs muted">边界健壮度</div></div>' +
+          '<div style="text-align:right"><div class="mono" style="font-size:24px;font-weight:800;line-height:1;color:var(--cyan)">' + b.score + '<span class="small muted">/100</span></div><div class="xs muted">' + esc(t.bndRobustness) + '</div></div>' +
         '</div>' +
         '<div class="grid-4">' +
-          '<div class="subcard"><div class="xs muted">实测已验证上下文</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:3px">' + (b.maxVerifiedContextTokens ? fmtNum(b.maxVerifiedContextTokens) + ' tok' : '-') + '</div><div class="xs" style="margin-top:3px;color:' + (b.silentContextTruncationDetected ? 'var(--fail)' : 'var(--ok)') + '">' + (b.silentContextTruncationDetected ? '🚨 疑似暗中截断!' : '未发现静默截断') + '</div></div>' +
-          '<div class="subcard"><div class="xs muted">主动超时断连恢复</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:3px;color:' + (b.timeoutRecoveryOk ? 'var(--ok)' : 'var(--fail)') + '">' + (b.timeoutRecoveryOk ? 'PASS' : 'FAIL') + '</div><div class="xs muted">120ms 主动超时后即时恢复</div></div>' +
-          '<div class="subcard"><div class="xs muted">输出截断 finish_reason</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:3px;color:' + (b.outputTruncationSignalOk ? 'var(--ok)' : 'var(--warn)') + '">' + (b.outputTruncationSignalOk ? 'PASS' : 'WARN') + '</div><div class="xs muted">准确上报 length / max_tokens</div></div>' +
-          '<div class="subcard"><div class="xs muted">Unicode / 转义边界</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:3px;color:' + (b.unicodeIntegrityOk ? 'var(--ok)' : 'var(--fail)') + '">' + (b.unicodeIntegrityOk ? 'PASS' : 'FAIL') + '</div><div class="xs muted">反斜杠 / Emoji / 代码块无损</div></div>' +
+          '<div class="subcard"><div class="xs muted">' + esc(t.bndVerifiedCtx) + '</div><div class="mono" style="font-size:16px;font-weight:700;margin-top:3px">' + (b.maxVerifiedContextTokens ? fmtNum(b.maxVerifiedContextTokens) + ' tok' : '-') + '</div><div class="xs" style="margin-top:3px;color:' + (b.silentContextTruncationDetected ? 'var(--fail)' : 'var(--ok)') + '">' + esc(b.silentContextTruncationDetected ? t.bndSilentTrunc : t.bndNoTrunc) + '</div></div>' +
+          '<div class="subcard"><div class="xs muted">' + esc(t.bndTimeoutRec) + '</div><div class="mono" style="font-size:16px;font-weight:700;margin-top:3px;color:' + (b.timeoutRecoveryOk ? 'var(--ok)' : 'var(--fail)') + '">' + (b.timeoutRecoveryOk ? 'PASS' : 'FAIL') + '</div><div class="xs muted">' + esc(t.bndTimeoutSub) + '</div></div>' +
+          '<div class="subcard"><div class="xs muted">' + esc(t.bndOutTrunc) + '</div><div class="mono" style="font-size:16px;font-weight:700;margin-top:3px;color:' + (b.outputTruncationSignalOk ? 'var(--ok)' : 'var(--warn)') + '">' + (b.outputTruncationSignalOk ? 'PASS' : 'WARN') + '</div><div class="xs muted">' + esc(t.bndOutTruncSub) + '</div></div>' +
+          '<div class="subcard"><div class="xs muted">' + esc(t.bndUnicode) + '</div><div class="mono" style="font-size:16px;font-weight:700;margin-top:3px;color:' + (b.unicodeIntegrityOk ? 'var(--ok)' : 'var(--fail)') + '">' + (b.unicodeIntegrityOk ? 'PASS' : 'FAIL') + '</div><div class="xs muted">' + esc(t.bndUnicodeSub) + '</div></div>' +
         '</div>' +
         (tierRows
-          ? '<div class="table-wrap"><table><thead><tr><th>超长上下文档位</th><th class="right">估算发送 In</th><th class="right">上报 In</th><th class="right">比值</th><th class="center">头(5%)</th><th class="center">中(50%)</th><th class="center">尾(95%)</th><th class="right">TTFT</th><th class="right">总耗时</th></tr></thead><tbody>' + tierRows + '</tbody></table></div>'
+          ? '<div class="table-wrap"><table><thead><tr><th>' + esc(t.colCtxTier) + '</th><th class="right">' + esc(t.colEstIn) + '</th><th class="right">' + esc(t.colRepIn) + '</th><th class="right">' + esc(t.colRatio) + '</th><th class="center">' + esc(t.colHead) + '</th><th class="center">' + esc(t.colMid) + '</th><th class="center">' + esc(t.colTail) + '</th><th class="right">TTFT</th><th class="right">' + esc(t.colTotalMs) + '</th></tr></thead><tbody>' + tierRows + '</tbody></table></div>'
           : '') +
-        '<div class="table-wrap"><table><thead><tr><th>边界探针</th><th>状态</th><th class="right">耗时</th><th>诊断结果</th></tr></thead><tbody>' + probeRows + '</tbody></table></div>' +
+        '<div class="table-wrap"><table><thead><tr><th>' + esc(t.colBndProbe) + '</th><th>' + esc(t.colStatus) + '</th><th class="right">' + esc(t.colLatency) + '</th><th>' + esc(t.colDiag) + '</th></tr></thead><tbody>' + probeRows + '</tbody></table></div>' +
       '</div>'
     );
   }
 
   function renderPerformancePanel(m) {
+    const t = T();
     const pf = m.performance;
-    if (!pf) return '<div class="muted small">本次审计未启用流式性能基准测试。</div>';
+    if (!pf) return '<div class="muted small">' + esc(t.perfDisabled) + '</div>';
 
     const distRows = [
-      { label: 'TTFB (首字节到达)', d: pf.ttfbMs, unit: 'ms' },
-      { label: 'First Reasoning (首思考 Token)', d: pf.firstReasoningMs, unit: 'ms' },
-      { label: 'TTFT (首可见输出 Token)', d: pf.ttftMs, unit: 'ms' },
-      { label: 'TPOT (平均单 Token 解码耗时)', d: pf.tpotMs, unit: 'ms/tok' },
-      { label: 'Output TPS (解码吞吐速度)', d: pf.tokensPerSecond, unit: 'tok/s' },
-      { label: 'ITL P95 (分片间隔抖动)', d: pf.itlP95Ms, unit: 'ms' },
-      { label: 'Total Latency (端到端总耗时)', d: pf.totalLatencyMs, unit: 'ms' },
+      { label: t.perfLabels.ttfb, d: pf.ttfbMs, unit: 'ms' },
+      { label: t.perfLabels.firstReasoning, d: pf.firstReasoningMs, unit: 'ms' },
+      { label: t.perfLabels.ttft, d: pf.ttftMs, unit: 'ms' },
+      { label: t.perfLabels.tpot, d: pf.tpotMs, unit: 'ms/tok' },
+      { label: t.perfLabels.tps, d: pf.tokensPerSecond, unit: 'tok/s' },
+      { label: t.perfLabels.itl, d: pf.itlP95Ms, unit: 'ms' },
+      { label: t.perfLabels.total, d: pf.totalLatencyMs, unit: 'ms' },
     ].filter((r) => r.d && r.d.count > 0).map((r) => (
       '<tr>' +
         '<td style="font-weight:600">' + esc(r.label) + '</td>' +
@@ -1608,7 +2598,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
       '<tr>' +
         '<td class="mono">#' + s.index + '</td>' +
         '<td class="mono xs">' + esc(s.promptProfile) + '</td>' +
-        '<td><span class="pill ' + (s.success ? 'pill-ok' : 'pill-fail') + '">' + (s.success ? 'OK' : 'FAIL') + '</span>' + (s.proxyBufferingDetected ? ' <span class="pill pill-warn">缓冲</span>' : '') + '</td>' +
+        '<td><span class="pill ' + (s.success ? 'pill-ok' : 'pill-fail') + '">' + (s.success ? 'OK' : 'FAIL') + '</span>' + (s.proxyBufferingDetected ? ' <span class="pill pill-warn">' + esc(t.buffered) + '</span>' : '') + '</td>' +
         '<td class="right mono">' + fmtMsCompact(s.ttfbMs) + '</td>' +
         '<td class="right mono">' + fmtMsCompact(s.ttftMs) + '</td>' +
         '<td class="right mono">' + fmtMsCompact(s.tpotMs) + '</td>' +
@@ -1622,25 +2612,26 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     return (
       '<div class="stack">' +
         '<div class="grid-4">' +
-          '<div class="subcard"><div class="xs muted">TTFT P50 (首可见 Token)</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:3px">' + fmtMsCompact(pf.ttftMs?.p50) + '</div><div class="xs muted mono">P95 ' + fmtMsCompact(pf.ttftMs?.p95) + '</div></div>' +
-          '<div class="subcard"><div class="xs muted">TPOT P50 (单 Token 耗时)</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:3px">' + fmtMsCompact(pf.tpotMs?.p50) + '</div><div class="xs muted mono">均值 ' + fmtMsCompact(pf.tpotMs?.mean) + '/tok</div></div>' +
-          '<div class="subcard"><div class="xs muted">Output TPS (生成速度)</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:3px;color:var(--ok)">' + (pf.tokensPerSecond?.p50 ?? '-') + ' tok/s</div><div class="xs muted mono">均值 ' + (pf.tokensPerSecond?.mean ?? '-') + ' tok/s</div></div>' +
-          '<div class="subcard"><div class="xs muted">样本成功率 & 流式健康</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:3px">' + pf.successRatePct + '%</div><div class="xs muted mono">' + pf.successCount + '/' + pf.sampleCount + ' 成功 · 缓冲告警 ' + pf.bufferedStreamCount + '</div></div>' +
+          '<div class="subcard"><div class="xs muted">' + esc(t.perfTtftCard) + '</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:3px">' + fmtMsCompact(pf.ttftMs?.p50) + '</div><div class="xs muted mono">P95 ' + fmtMsCompact(pf.ttftMs?.p95) + '</div></div>' +
+          '<div class="subcard"><div class="xs muted">' + esc(t.perfTpotCard) + '</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:3px">' + fmtMsCompact(pf.tpotMs?.p50) + '</div><div class="xs muted mono">' + esc(t.meanLbl) + ' ' + fmtMsCompact(pf.tpotMs?.mean) + '/tok</div></div>' +
+          '<div class="subcard"><div class="xs muted">' + esc(t.perfTpsCard) + '</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:3px;color:var(--ok)">' + (pf.tokensPerSecond?.p50 ?? '-') + ' tok/s</div><div class="xs muted mono">' + esc(t.meanLbl) + ' ' + (pf.tokensPerSecond?.mean ?? '-') + ' tok/s</div></div>' +
+          '<div class="subcard"><div class="xs muted">' + esc(t.perfRateCard) + '</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:3px">' + pf.successRatePct + '%</div><div class="xs muted mono">' + pf.successCount + '/' + pf.sampleCount + ' ' + esc(t.successLbl) + ' · ' + esc(t.bufferWarnLbl) + ' ' + pf.bufferedStreamCount + '</div></div>' +
         '</div>' +
         buildPerfChartsSvg(pf) +
         '<div class="table-wrap">' +
-          '<table><thead><tr><th>性能指标 (协议: ' + esc(pf.protocolUsed) + ')</th><th class="right">Mean</th><th class="right">P50 (中位)</th><th class="right">P95</th><th class="right">Min</th><th class="right">Max</th></tr></thead><tbody>' + distRows + '</tbody></table>' +
+          '<table><thead><tr><th>' + esc(t.colPerfMetric) + ' (' + esc(pf.protocolUsed) + ')</th><th class="right">Mean</th><th class="right">P50</th><th class="right">P95</th><th class="right">Min</th><th class="right">Max</th></tr></thead><tbody>' + distRows + '</tbody></table>' +
         '</div>' +
         '<div class="table-wrap">' +
-          '<table><thead><tr><th>#</th><th>负载类型</th><th>状态</th><th class="right">TTFB</th><th class="right">TTFT</th><th class="right">TPOT</th><th class="right">TPS</th><th class="right">ITL P95</th><th class="right">Chunks</th><th class="right">总耗时</th></tr></thead><tbody>' + sampleRows + '</tbody></table>' +
+          '<table><thead><tr><th>#</th><th>' + esc(t.colProfile) + '</th><th>' + esc(t.colStatus) + '</th><th class="right">TTFB</th><th class="right">TTFT</th><th class="right">TPOT</th><th class="right">TPS</th><th class="right">ITL P95</th><th class="right">Chunks</th><th class="right">' + esc(t.colTotalMs) + '</th></tr></thead><tbody>' + sampleRows + '</tbody></table>' +
         '</div>' +
       '</div>'
     );
   }
 
   function renderUsagePanel(m) {
+    const t = T();
     const u = m.usage;
-    if (!u) return '<div class="muted small">无用量数据。</div>';
+    if (!u) return '<div class="muted small">' + esc(t.usageEmpty) + '</div>';
     const ba = u.billingAudit;
     const modRows = Object.entries(u.byModule || {}).map(([mod, b]) => (
       '<tr>' +
@@ -1655,18 +2646,17 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
       '</tr>'
     )).join('');
 
-    const billingVerdictMeta = {
-      consistent: { label: '计量一致 · 未发现虚标', cls: 'pill-ok' },
-      suspected_inflation: { label: '⚠️ 疑似 Token 虚标 / 多计费', cls: 'pill-fail' },
-      underreported_or_anomalous: { label: '计量存在偏差 / 上报缺失', cls: 'pill-warn' },
-      insufficient_data: { label: '纯文本样本不足', cls: 'pill-muted' },
+    const bvCls = {
+      consistent: 'pill-ok',
+      suspected_inflation: 'pill-fail',
+      underreported_or_anomalous: 'pill-warn',
+      insufficient_data: 'pill-muted',
     };
-    const bvm = ba ? (billingVerdictMeta[ba.verdict] || billingVerdictMeta.insufficient_data) : null;
 
     const reconRows = (ba?.samples || []).map((s) => (
       '<tr>' +
         '<td class="mono xs" style="font-weight:600">' + esc(s.label) + '</td>' +
-        '<td><span class="pill ' + (s.pureText ? 'pill-accent' : 'pill-muted') + '">' + (s.pureText ? '纯文本' : '含多模态/思考') + '</span></td>' +
+        '<td><span class="pill ' + (s.pureText ? 'pill-accent' : 'pill-muted') + '">' + esc(s.pureText ? t.pureText : t.nonPureText) + '</span></td>' +
         '<td class="right mono muted">' + fmtNum(s.estimatedInputTokens) + '</td>' +
         '<td class="right mono">' + fmtNum(s.reportedInputTokens) + '</td>' +
         '<td class="right mono" style="color:' + (s.inputRatio && s.inputRatio > 1.38 ? 'var(--fail);font-weight:700' : 'var(--fg-2)') + '">' + (s.inputRatio !== null ? s.inputRatio + 'x' : '-') + '</td>' +
@@ -1679,35 +2669,35 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     return (
       '<div class="stack">' +
         '<div class="grid-4">' +
-          '<div class="subcard"><div class="xs muted">总 Token 消耗</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:3px">' + fmtNum(u.totalTokens) + '</div><div class="xs muted mono">' + u.totalRequests + ' 请求 (' + u.successfulRequests + ' 成功)</div></div>' +
-          '<div class="subcard"><div class="xs muted">输入 Token 细分</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:3px">' + fmtNum(u.inputTokens) + '</div><div class="xs muted mono">缓存读 ' + fmtNum(u.cacheReadTokens) + ' · 写 ' + fmtNum(u.cacheWriteTokens) + '</div></div>' +
-          '<div class="subcard"><div class="xs muted">输出 / 思考 Token</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:3px">' + fmtNum(u.outputTokens) + '</div><div class="xs muted mono">可见 ' + fmtNum(u.visibleOutputTokens) + ' · 思考 ' + fmtNum(u.reasoningTokens) + '</div></div>' +
-          '<div class="subcard"><div class="xs muted">估算费用 & 上报覆盖</div><div class="mono" style="font-size:20px;font-weight:700;margin-top:3px;color:var(--ok)">' + (u.estimatedCost?.priced ? '$' + u.estimatedCost.totalCostUsd.toFixed(5) : '未定价') + '</div><div class="xs muted mono">Usage 上报率 ' + u.usageReportingCoveragePct + '% · In ' + (u.avgInputTokenRatio ?? '-') + 'x / Out ' + (u.avgOutputTokenRatio ?? '-') + 'x</div></div>' +
+          '<div class="subcard"><div class="xs muted">' + esc(t.usageTotalCard) + '</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:3px">' + fmtNum(u.totalTokens) + '</div><div class="xs muted mono">' + u.totalRequests + ' ' + esc(t.requestsLbl) + ' (' + u.successfulRequests + ' ' + esc(t.successLbl) + ')</div></div>' +
+          '<div class="subcard"><div class="xs muted">' + esc(t.usageInCard) + '</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:3px">' + fmtNum(u.inputTokens) + '</div><div class="xs muted mono">' + esc(t.cacheReadLbl) + ' ' + fmtNum(u.cacheReadTokens) + ' · ' + esc(t.cacheWriteLbl) + ' ' + fmtNum(u.cacheWriteTokens) + '</div></div>' +
+          '<div class="subcard"><div class="xs muted">' + esc(t.usageOutCard) + '</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:3px">' + fmtNum(u.outputTokens) + '</div><div class="xs muted mono">' + esc(t.visibleLbl) + ' ' + fmtNum(u.visibleOutputTokens) + ' · ' + esc(t.reasoningLbl) + ' ' + fmtNum(u.reasoningTokens) + '</div></div>' +
+          '<div class="subcard"><div class="xs muted">' + esc(t.usageCostCard) + '</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:3px;color:var(--ok)">' + (u.estimatedCost?.priced ? '$' + u.estimatedCost.totalCostUsd.toFixed(5) : esc(t.unpriced)) + '</div><div class="xs muted mono">' + esc(t.usageCovLbl) + ' ' + u.usageReportingCoveragePct + '%</div></div>' +
         '</div>' +
         (ba
           ? '<div class="subcard stack">' +
               '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">' +
-                '<strong>⚖️ 本地自计 vs 模型上报 Token 双向对账 (防虚标计费)</strong>' +
-                '<span class="pill ' + bvm.cls + '">' + esc(bvm.label) + '</span>' +
+                '<strong>' + esc(t.billingTitle) + '</strong>' +
+                '<span class="pill ' + (bvCls[ba.verdict] || 'pill-muted') + '">' + esc(t.billingVerdicts[ba.verdict] || t.billingVerdicts.insufficient_data) + '</span>' +
               '</div>' +
               '<div class="grid-4">' +
-                '<div class="subcard"><div class="xs muted">纯文本 Input 上报/自计比</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:2px">' + (ba.pureTextInputRatio ?? '-') + 'x</div><div class="xs muted mono">偏差 ' + (ba.pureTextInputDiffPct !== null ? (ba.pureTextInputDiffPct >= 0 ? '+' : '') + ba.pureTextInputDiffPct + '%' : '-') + '</div></div>' +
-                '<div class="subcard"><div class="xs muted">纯文本 Output 上报/自计比</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:2px">' + (ba.pureTextOutputRatio ?? '-') + 'x</div><div class="xs muted mono">偏差 ' + (ba.pureTextOutputDiffPct !== null ? (ba.pureTextOutputDiffPct >= 0 ? '+' : '') + ba.pureTextOutputDiffPct + '%' : '-') + '</div></div>' +
-                '<div class="subcard"><div class="xs muted">纯文本对账样本数</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:2px">' + ba.pureTextSampleCount + ' 次</div><div class="xs muted">已剔除图片与思考块干扰</div></div>' +
-                '<div class="subcard"><div class="xs muted">total == in + out 校核</div><div class="mono" style="font-size:18px;font-weight:700;margin-top:2px">' + (ba.arithmeticMismatchCount === 0 ? '全部一致' : ba.arithmeticMismatchCount + ' 次异常') + '</div><div class="xs muted">算术一致性审计</div></div>' +
+                '<div class="subcard"><div class="xs muted">' + esc(t.billingInRatio) + '</div><div class="mono" style="font-size:16px;font-weight:700;margin-top:2px">' + (ba.pureTextInputRatio ?? '-') + 'x</div><div class="xs muted mono">' + esc(t.billingDiff) + ' ' + (ba.pureTextInputDiffPct !== null ? (ba.pureTextInputDiffPct >= 0 ? '+' : '') + ba.pureTextInputDiffPct + '%' : '-') + '</div></div>' +
+                '<div class="subcard"><div class="xs muted">' + esc(t.billingOutRatio) + '</div><div class="mono" style="font-size:16px;font-weight:700;margin-top:2px">' + (ba.pureTextOutputRatio ?? '-') + 'x</div><div class="xs muted mono">' + esc(t.billingDiff) + ' ' + (ba.pureTextOutputDiffPct !== null ? (ba.pureTextOutputDiffPct >= 0 ? '+' : '') + ba.pureTextOutputDiffPct + '%' : '-') + '</div></div>' +
+                '<div class="subcard"><div class="xs muted">' + esc(t.billingSamples) + '</div><div class="mono" style="font-size:16px;font-weight:700;margin-top:2px">' + ba.pureTextSampleCount + '</div><div class="xs muted">' + esc(t.billingCleanSub) + '</div></div>' +
+                '<div class="subcard"><div class="xs muted">' + esc(t.billingArith) + '</div><div class="mono" style="font-size:16px;font-weight:700;margin-top:2px">' + (ba.arithmeticMismatchCount === 0 ? esc(t.billingArithOk) : ba.arithmeticMismatchCount + ' ' + esc(t.billingArithBad)) + '</div><div class="xs muted">' + esc(t.billingArithSub) + '</div></div>' +
               '</div>' +
               (ba.warnings?.length
                 ? '<div class="xs" style="color:var(--warn)">' + ba.warnings.map((w) => esc(w)).join('<br/>') + '</div>'
-                : '<div class="xs" style="color:var(--ok)">✓ 纯文本输入与输出 Token 上报值均在本地 BPE 自计合理区间内，未发现虚标。</div>') +
+                : '<div class="xs" style="color:var(--ok)">' + esc(t.billingCleanMsg) + '</div>') +
               (reconRows
-                ? '<div class="table-wrap"><table><thead><tr><th>对账采样请求</th><th>口径</th><th class="right">本地估 In</th><th class="right">上报 In</th><th class="right">In 比值</th><th class="right">本地估 Out</th><th class="right">上报可见 Out</th><th class="right">Out 比值</th></tr></thead><tbody>' + reconRows + '</tbody></table></div>'
+                ? '<div class="table-wrap"><table><thead><tr><th>' + esc(t.colReconReq) + '</th><th>' + esc(t.colScope) + '</th><th class="right">' + esc(t.colLocalIn) + '</th><th class="right">' + esc(t.colRepIn) + '</th><th class="right">' + esc(t.colInRatio) + '</th><th class="right">' + esc(t.colLocalOut) + '</th><th class="right">' + esc(t.colRepVisOut) + '</th><th class="right">' + esc(t.colOutRatio) + '</th></tr></thead><tbody>' + reconRows + '</tbody></table></div>'
                 : '') +
             '</div>'
           : '') +
         buildUsageModuleBarsHtml(u) +
         '<div class="table-wrap">' +
           '<table>' +
-            '<thead><tr><th>审计模块</th><th class="right">请求数</th><th class="right">Input</th><th class="right">Output</th><th class="right">Reasoning</th><th class="right">Cache Read</th><th class="right">Total</th><th class="right">估算费用 (USD)</th></tr></thead>' +
+            '<thead><tr><th>' + esc(t.colModule) + '</th><th class="right">' + esc(t.colReqCount) + '</th><th class="right">Input</th><th class="right">Output</th><th class="right">Reasoning</th><th class="right">Cache Read</th><th class="right">Total</th><th class="right">' + esc(t.colEstCost) + '</th></tr></thead>' +
             '<tbody>' + modRows + '</tbody>' +
           '</table>' +
         '</div>' +
@@ -1716,67 +2706,70 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
 
   function renderModelCard(m, idx) {
+    const t = T();
     const slug = slugify(m.model);
     const auth = m.authenticity;
-    const vm = VERDICT_META[auth?.overallVerdict || 'not_run'] || VERDICT_META.not_run;
+    const vKey = auth?.overallVerdict || 'not_run';
+    const vCls = VERDICT_CLS[vKey] || 'pill-muted';
+    const vLabel = t.verdicts[vKey] || t.verdicts.not_run;
     const stab = m.stability;
-    const sm = stab ? (STABILITY_META[stab.verdict] || STABILITY_META.stable) : null;
+    const sCls = stab ? (STABILITY_CLS[stab.verdict] || 'pill-ok') : null;
     const totalProbes = m.protocolSummary?.totalProbes ?? 0;
 
     return (
-      '<article class="model-card" id="' + slug + '" data-model-card="' + idx + '">' +
+      '<article class="model-card' + (globalExpanded ? ' expand-all' : '') + '" id="' + slug + '" data-model-card="' + idx + '">' +
         '<div class="model-header">' +
           '<div>' +
             '<h2 class="model-title">' +
               '<span>' + esc(m.model) + '</span>' +
               '<span class="grade-badge ' + gradeCls(m.overallGrade) + '">' + esc(m.overallGrade) + ' · ' + m.overallScore + '/100</span>' +
-              '<span class="pill ' + vm.cls + '">' + esc(vm.label) + '</span>' +
-              (stab ? '<span class="pill ' + sm.cls + '">SLA ' + stab.availabilityPct.toFixed(1) + '%</span>' : '') +
+              '<span class="pill ' + vCls + '">' + esc(vLabel) + '</span>' +
+              (stab ? '<span class="pill ' + sCls + '">SLA ' + stab.availabilityPct.toFixed(1) + '%</span>' : '') +
             '</h2>' +
             '<div class="model-meta mono">' +
-              '<span>家族: ' + esc(m.family) + '</span>' +
-              '<span>主协议: ' + esc(m.primaryProtocol || '-') + '</span>' +
-              '<span>审计耗时: ' + (m.durationMs / 1000).toFixed(1) + 's</span>' +
-              '<span>总消耗: ' + fmtNum(m.usage?.totalTokens ?? 0) + ' tok</span>' +
+              '<span>' + esc(t.familyLabel) + ': ' + esc(m.family) + '</span>' +
+              '<span>' + esc(t.mainProto) + ': ' + esc(m.primaryProtocol || '-') + '</span>' +
+              '<span>' + esc(t.auditDuration) + ': ' + (m.durationMs / 1000).toFixed(1) + 's</span>' +
+              '<span>' + esc(t.totalConsumed) + ': ' + fmtNum(m.usage?.totalTokens ?? 0) + ' tok</span>' +
             '</div>' +
           '</div>' +
-          '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
-            '<button type="button" class="btn btn-sm" data-card-expand-toggle="' + idx + '">全部展开</button>' +
-            '<a class="btn btn-sm" href="#model-summary-section">↑ 返回汇总表</a>' +
+          '<div class="no-print" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+            '<button type="button" class="btn btn-sm" data-card-expand-toggle="' + idx + '">' + esc(globalExpanded ? t.cardRestore : t.cardExpand) + '</button>' +
+            '<a class="btn btn-sm" href="#model-summary-section">' + esc(t.backTop) + '</a>' +
           '</div>' +
         '</div>' +
 
         '<div class="tabs-bar" data-tabs-bar="' + idx + '">' +
-          '<button type="button" class="tab-btn active" data-tab-target="auth">🔍 真实性与防降智</button>' +
-          '<button type="button" class="tab-btn" data-tab-target="proto">🧩 协议与供应商画像 <span class="pill pill-muted mono">' + totalProbes + '</span></button>' +
-          '<button type="button" class="tab-btn" data-tab-target="stab">⚡ API 稳定性与压测' + (stab ? ' <span class="pill ' + sm.cls + ' mono">' + stab.availabilityPct.toFixed(0) + '%</span>' : '') + '</button>' +
-          '<button type="button" class="tab-btn" data-tab-target="boundary">🧱 边界与长上下文' + (m.boundary ? ' <span class="pill ' + (PROBE_PILL[m.boundary.status] || 'pill-muted') + ' mono">' + m.boundary.score + '</span>' : '') + '</button>' +
-          '<button type="button" class="tab-btn" data-tab-target="perf">⏱ 首 Token / 单 Token 性能</button>' +
-          '<button type="button" class="tab-btn" data-tab-target="usage">⚖️ 用量统计与对账</button>' +
+          '<button type="button" class="tab-btn active" data-tab-target="auth">' + esc(t.tabAuth) + '</button>' +
+          '<button type="button" class="tab-btn" data-tab-target="proto">' + esc(t.tabProto) + ' <span class="pill pill-muted mono">' + totalProbes + '</span></button>' +
+          '<button type="button" class="tab-btn" data-tab-target="stab">' + esc(t.tabStab) + (stab ? ' <span class="pill ' + sCls + ' mono">' + stab.availabilityPct.toFixed(0) + '%</span>' : '') + '</button>' +
+          '<button type="button" class="tab-btn" data-tab-target="boundary">' + esc(t.tabBoundary) + (m.boundary ? ' <span class="pill ' + (PROBE_PILL[m.boundary.status] || 'pill-muted') + ' mono">' + m.boundary.score + '</span>' : '') + '</button>' +
+          '<button type="button" class="tab-btn" data-tab-target="perf">' + esc(t.tabPerf) + '</button>' +
+          '<button type="button" class="tab-btn" data-tab-target="usage">' + esc(t.tabUsage) + '</button>' +
         '</div>' +
 
         '<div class="tab-panel active" data-tab-panel="auth">' +
-          '<h3 class="panel-banner-title">一、真实性与防降智分析</h3>' +
+          '<h3 class="panel-banner-title">' + esc(t.sec1) + '</h3>' +
           renderAuthenticityPanel(m, idx) +
         '</div>' +
         '<div class="tab-panel" data-tab-panel="proto">' +
-          '<h3 class="panel-banner-title">二、多协议兼容矩阵 · 供应商特征画像 · 跨协议多模态防丢图</h3>' +
+          '<h3 class="panel-banner-title">' + esc(t.sec2) + '</h3>' +
           renderProtocolPanel(m, idx) +
         '</div>' +
         '<div class="tab-panel" data-tab-panel="stab">' +
-          '<h3 class="panel-banner-title">三、API 稳定性与并发压测</h3>' +
+          '<h3 class="panel-banner-title">' + esc(t.sec3) + '</h3>' +
           renderStabilityPanel(m) +
         '</div>' +
         '<div class="tab-panel" data-tab-panel="boundary">' +
-          '<h3 class="panel-banner-title">四、极限边界与超长上下文防截断</h3>' +
+          '<h3 class="panel-banner-title">' + esc(t.sec4) + '</h3>' +
           renderBoundaryPanel(m) +
         '</div>' +
         '<div class="tab-panel" data-tab-panel="perf">' +
-          '<h3 class="panel-banner-title">五、流式首 Token / 单 Token 性能</h3>' +
+          '<h3 class="panel-banner-title">' + esc(t.sec5) + '</h3>' +
           renderPerformancePanel(m) +
         '</div>' +
         '<div class="tab-panel" data-tab-panel="usage">' +
-          '<h3 class="panel-banner-title">六、用量统计与本地自计双向对账</h3>' +
+          '<h3 class="panel-banner-title">' + esc(t.sec6) + '</h3>' +
           renderUsagePanel(m) +
         '</div>' +
       '</article>'
@@ -1784,6 +2777,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   }
 
   function renderAll() {
+    const t = T();
     const modelsHtml = (report.models || []).map((m, idx) => renderModelCard(m, idx)).join('');
     root.innerHTML =
       renderExecutiveSummary() +
@@ -1791,11 +2785,11 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
       renderGatewayGlobalSection() +
       '<section class="section" id="detailed-reports">' +
         '<div class="section-head">' +
-          '<h2 class="section-title">各模型深度审计报告 <span class="pill pill-accent mono">' + (report.models || []).length + '</span></h2>' +
+          '<h2 class="section-title">' + esc(t.detailedTitle) + ' <span class="pill pill-accent mono">' + (report.models || []).length + '</span></h2>' +
         '</div>' +
         modelsHtml +
       '</section>';
-    bindEvents();
+    if (!PRINT_MODE) bindDynamicInputs();
   }
 
   function jumpToModel(slug) {
@@ -1811,7 +2805,6 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
   function refreshSummaryTbody() {
     const tbody = document.getElementById('summary-tbody');
     if (tbody) tbody.innerHTML = renderSummaryTableRows();
-    // Update sort arrows
     document.querySelectorAll('#model-summary-section th.sortable').forEach((th) => {
       const k = th.getAttribute('data-sort');
       const base = th.textContent.replace(/ [↑↓]$/, '');
@@ -1819,8 +2812,7 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
     });
   }
 
-  function bindEvents() {
-    // Summary table search & filter
+  function bindDynamicInputs() {
     const searchEl = document.getElementById('summary-search');
     if (searchEl) {
       searchEl.addEventListener('input', (e) => {
@@ -1850,7 +2842,6 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
       });
     });
 
-    // Catalog search
     const catSearch = document.getElementById('catalog-search');
     if (catSearch) {
       catSearch.addEventListener('input', (e) => {
@@ -1861,10 +2852,10 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
         });
       });
     }
+  }
 
-    // Delegated click handler on root for row jump, tab switch, probe expand, protocol filter, expand-all
+  if (!PRINT_MODE) {
     root.addEventListener('click', (e) => {
-      // Jump link / summary row click
       const jumpEl = e.target.closest('[data-jump]');
       if (jumpEl) {
         e.preventDefault();
@@ -1872,7 +2863,6 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
         return;
       }
 
-      // Tabs inside model card
       const tabBtn = e.target.closest('.tab-btn');
       if (tabBtn) {
         const bar = tabBtn.closest('[data-tabs-bar]');
@@ -1881,25 +2871,23 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
         if (card && bar && target) {
           card.classList.remove('expand-all');
           const toggleBtn = card.querySelector('[data-card-expand-toggle]');
-          if (toggleBtn) toggleBtn.textContent = '全部展开';
+          if (toggleBtn) toggleBtn.textContent = T().cardExpand;
           bar.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === tabBtn));
           card.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.getAttribute('data-tab-panel') === target));
         }
         return;
       }
 
-      // Per-card expand-all toggle
       const cardExpandBtn = e.target.closest('[data-card-expand-toggle]');
       if (cardExpandBtn) {
         const card = cardExpandBtn.closest('.model-card');
         if (card) {
           const on = card.classList.toggle('expand-all');
-          cardExpandBtn.textContent = on ? '恢复标签页' : '全部展开';
+          cardExpandBtn.textContent = on ? T().cardRestore : T().cardExpand;
         }
         return;
       }
 
-      // Probe row accordion toggle
       const probeRow = e.target.closest('[data-toggle-probe]');
       if (probeRow) {
         const pid = probeRow.getAttribute('data-toggle-probe');
@@ -1908,7 +2896,6 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
         return;
       }
 
-      // Protocol status filter chips
       const pfChip = e.target.closest('button[data-pfilter]');
       if (pfChip) {
         const group = pfChip.closest('[data-proto-filter-group]');
@@ -1930,7 +2917,6 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
       }
     });
 
-    // Hover tooltips for SVG bars
     root.addEventListener('mouseover', (e) => {
       const bar = e.target.closest('.svg-hover-bar');
       if (bar) showTooltip(e, bar.getAttribute('data-tip') || '');
@@ -1942,37 +2928,18 @@ export function formatInteractiveHtmlReport(report: AuditReport): string {
       const bar = e.target.closest('.svg-hover-bar');
       if (bar) hideTooltip();
     });
-  }
 
-  // Global topbar actions
-  const themeBtn = document.getElementById('btn-theme');
-  themeBtn.addEventListener('click', () => {
-    const html = document.documentElement;
-    const isLight = html.getAttribute('data-theme') === 'light';
-    html.setAttribute('data-theme', isLight ? 'dark' : 'light');
-    themeBtn.textContent = isLight ? '🌓 浅色模式' : '🌙 深色模式';
-  });
-
-  let globalExpanded = false;
-  const expandAllBtn = document.getElementById('btn-expand-all');
-  expandAllBtn.addEventListener('click', () => {
-    globalExpanded = !globalExpanded;
-    expandAllBtn.textContent = globalExpanded ? '恢复标签视图' : '展开全部视图';
-    document.querySelectorAll('.model-card').forEach((card) => {
-      card.classList.toggle('expand-all', globalExpanded);
-      const b = card.querySelector('[data-card-expand-toggle]');
-      if (b) b.textContent = globalExpanded ? '恢复标签页' : '全部展开';
+    const backTopBtn = document.getElementById('back-to-top');
+    window.addEventListener('scroll', () => {
+      backTopBtn.classList.toggle('visible', window.scrollY > 360);
+    }, { passive: true });
+    backTopBtn.addEventListener('click', () => {
+      const target = document.getElementById('model-summary-section') || document.body;
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     });
-  });
 
-  const backTopBtn = document.getElementById('back-to-top');
-  window.addEventListener('scroll', () => {
-    backTopBtn.classList.toggle('visible', window.scrollY > 360);
-  }, { passive: true });
-  backTopBtn.addEventListener('click', () => {
-    const target = document.getElementById('model-summary-section') || document.body;
-    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  });
+    renderTopChrome();
+  }
 
   renderAll();
 })();

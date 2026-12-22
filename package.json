@@ -1,6 +1,6 @@
 {
   "name": "model-check",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Comprehensive LLM quality, authenticity (anti-spoofing / anti-degradation), multi-protocol compatibility, stability, boundary, token billing, and streaming latency (TTFT / TPOT) auditing suite.",
   "license": "MIT",
   "type": "module",
@@ -43,7 +43,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.server.json && tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "install-skill": "mkdir -p ~/.gemini/config/skills && rm -rf ~/.gemini/config/skills/model-check && cp -R .agents/skills/model-check ~/.gemini/config/skills/model-check && pwd > ~/.gemini/config/skills/model-check/.project-dir && chmod +x ~/.gemini/config/skills/model-check/scripts/model-check.sh && echo 'Installed global skill -> ~/.gemini/config/skills/model-check'"
+    "install-skill": "bash scripts/install.sh --skill-only"
   },
   "dependencies": {
     "commander": "^13.1.0",

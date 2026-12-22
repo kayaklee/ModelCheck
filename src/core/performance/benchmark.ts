@@ -1,16 +1,20 @@
 import type {
   ApiFormat,
   BenchmarkSampleRecord,
+  HarnessName,
   NormalizedUsage,
   PerformanceReport,
 } from '../types.js';
 import { executeInstrumentedRequest } from '../http-client.js';
+import { executeHarnessPrompt } from '../harness/runner.js';
 import { endpointForFormat, resolveEndpoints } from '../url-resolver.js';
 import { computeDistribution, round2 } from '../stats.js';
 
 export interface RunPerformanceBenchmarkOptions {
-  baseUrl: string;
-  apiKey: string;
+  baseUrl?: string;
+  apiKey?: string;
+  harness?: HarnessName;
+  harnessBinaryPath?: string;
   model: string;
   format: ApiFormat;
   samples?: number;
@@ -94,13 +98,16 @@ export async function runPerformanceBenchmark(opts: RunPerformanceBenchmarkOptio
   usages: { success: boolean; usage?: NormalizedUsage }[];
 }> {
   const sampleCount = Math.max(1, Math.min(opts.samples ?? 3, 20));
-  const endpoints = resolveEndpoints(opts.baseUrl);
-  const url = endpointForFormat(endpoints, opts.format, opts.model, true);
+  const isHarness = Boolean(opts.harness);
+  const endpoints = !isHarness && opts.baseUrl ? resolveEndpoints(opts.baseUrl) : undefined;
+  const url = endpoints ? endpointForFormat(endpoints, opts.format, opts.model, true) : '';
 
   const authHeaders: Record<string, string> = { ...(opts.extraHeaders ?? {}) };
-  if (opts.format === 'anthropic') authHeaders['x-api-key'] = opts.apiKey;
-  else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
-  else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
+  if (!isHarness && opts.apiKey) {
+    if (opts.format === 'anthropic') authHeaders['x-api-key'] = opts.apiKey;
+    else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
+    else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
+  }
 
   const records: BenchmarkSampleRecord[] = [];
   const usages: { success: boolean; usage?: NormalizedUsage }[] = [];
@@ -108,17 +115,28 @@ export async function runPerformanceBenchmark(opts: RunPerformanceBenchmarkOptio
   for (let i = 0; i < sampleCount; i += 1) {
     if (opts.signal?.aborted) break;
     const workload = WORKLOADS[i % WORKLOADS.length];
-    const { headers, body } = buildStreamRequest(opts.format, opts.model, workload);
-    const res = await executeInstrumentedRequest({
-      method: 'POST',
-      url,
-      format: opts.format,
-      headers: { ...authHeaders, ...headers },
-      body,
-      apiKeyToRedact: opts.apiKey,
-      timeoutMs: opts.timeoutMs ?? 90_000,
-      signal: opts.signal,
-    });
+    const res = opts.harness
+      ? await executeHarnessPrompt({
+          harness: opts.harness,
+          binaryPath: opts.harnessBinaryPath,
+          model: opts.model,
+          prompt: workload.prompt,
+          timeoutMs: opts.timeoutMs ?? 90_000,
+          signal: opts.signal,
+        })
+      : await (() => {
+          const { headers, body } = buildStreamRequest(opts.format, opts.model, workload);
+          return executeInstrumentedRequest({
+            method: 'POST',
+            url,
+            format: opts.format,
+            headers: { ...authHeaders, ...headers },
+            body,
+            apiKeyToRedact: opts.apiKey,
+            timeoutMs: opts.timeoutMs ?? 90_000,
+            signal: opts.signal,
+          });
+        })();
 
     usages.push({ success: res.ok, usage: res.usage });
     const rec: BenchmarkSampleRecord = {

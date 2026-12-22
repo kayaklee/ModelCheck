@@ -5,10 +5,13 @@ import type {
   AuthenticityVerdict,
   FingerprintSampleRecord,
   ForensicsSignalSummary,
+  HarnessName,
   NormalizedUsage,
   TokenizerProbeSummary,
 } from '../types.js';
 import { executeInstrumentedRequest } from '../http-client.js';
+import { executeHarnessPrompt } from '../harness/runner.js';
+import { pickText, type ReportLocale } from '../locale.js';
 import { endpointForFormat, resolveEndpoints } from '../url-resolver.js';
 import { generateFingerprintChallenges, minimumValidNumbers } from './challenges.js';
 import { analyzeWithDubias, parseNumbers } from './dubias-core.js';
@@ -18,8 +21,11 @@ import { runTokenizerProbe } from './tokenizer-probe.js';
 import { runAntiDegradationSuite } from '../intelligence/anti-degradation.js';
 
 export interface RunAuthenticityOptions {
-  baseUrl: string;
-  apiKey: string;
+  baseUrl?: string;
+  apiKey?: string;
+  harness?: HarnessName;
+  harnessBinaryPath?: string;
+  locale?: ReportLocale;
   model: string;
   format: ApiFormat;
   reasoningEffort?: string;
@@ -90,11 +96,15 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
   report: AuthenticityReport;
   usageEntries: { module: string; success: boolean; usage?: NormalizedUsage }[];
 }> {
-  const endpoints = resolveEndpoints(opts.baseUrl);
+  const locale: ReportLocale = opts.locale ?? 'zh';
+  const isHarness = Boolean(opts.harness);
+  const endpoints = !isHarness && opts.baseUrl ? resolveEndpoints(opts.baseUrl) : undefined;
   const authHeaders: Record<string, string> = { ...(opts.extraHeaders ?? {}) };
-  if (opts.format === 'anthropic') authHeaders['x-api-key'] = opts.apiKey;
-  else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
-  else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
+  if (!isHarness && opts.apiKey) {
+    if (opts.format === 'anthropic') authHeaders['x-api-key'] = opts.apiKey;
+    else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
+    else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
+  }
 
   const usageEntries: { module: string; success: boolean; usage?: NormalizedUsage }[] = [];
   const fingerprintSamples: FingerprintSampleRecord[] = [];
@@ -107,7 +117,7 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
 
   // ---------- Layer 1: Active Behavioral Number Fingerprinting ----------
   if (opts.runFingerprint && !opts.signal?.aborted) {
-    const streamUrl = endpointForFormat(endpoints, opts.format, opts.model, true);
+    const streamUrl = endpoints ? endpointForFormat(endpoints, opts.format, opts.model, true) : '';
     const challenges = generateFingerprintChallenges(3);
     const usedLengths = challenges.map((c) => c.expectedCount);
     const validOutputs: { text: string; expectedCount: number }[] = [];
@@ -119,29 +129,52 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
     for (let i = 0; i < queue.length && validOutputs.length < 3; i += 1) {
       if (opts.signal?.aborted) break;
       const ch = queue[i];
-      opts.onProgress?.('fingerprint', `指纹采样 ${i + 1}/3 (${ch.language}, 目标 ${ch.expectedCount} 个整数)...`);
+      opts.onProgress?.(
+        'fingerprint',
+        pickText(
+          locale,
+          `指纹采样 ${i + 1}/3 (${ch.language}, 目标 ${ch.expectedCount} 个整数)...`,
+          `Fingerprint sample ${i + 1}/3 (${ch.language}, target ${ch.expectedCount} ints)...`,
+        ),
+      );
 
-      const { headers, body } = buildFingerprintPayload(opts.format, opts.model, ch.prompt, opts.reasoningEffort);
       let capped = false;
-      const res = await executeInstrumentedRequest({
-        method: 'POST',
-        url: streamUrl,
-        format: opts.format,
-        headers: { ...authHeaders, ...headers },
-        body,
-        apiKeyToRedact: opts.apiKey,
-        timeoutMs: Math.max(opts.timeoutMs ?? 90_000, 180_000),
-        signal: opts.signal,
-        usageGraceMs: 1500,
-        onTextDelta: (accumulated) => {
-          const completeNums = parseNumbers(accumulated.replace(/\d+$/, ''));
-          if (completeNums.length >= ch.expectedCount) {
-            capped = true;
-            return true;
-          }
-          return false;
-        },
-      });
+      const onTextDelta = (accumulated: string) => {
+        const completeNums = parseNumbers(accumulated.replace(/\d+$/, ''));
+        if (completeNums.length >= ch.expectedCount) {
+          capped = true;
+          return true;
+        }
+        return false;
+      };
+
+      const res = opts.harness
+        ? await executeHarnessPrompt({
+            harness: opts.harness,
+            binaryPath: opts.harnessBinaryPath,
+            model: opts.model,
+            prompt: ch.prompt,
+            effort: opts.reasoningEffort,
+            timeoutMs: Math.max(opts.timeoutMs ?? 90_000, 180_000),
+            signal: opts.signal,
+            usageGraceMs: 1500,
+            onTextDelta,
+          })
+        : await (() => {
+            const { headers, body } = buildFingerprintPayload(opts.format, opts.model, ch.prompt, opts.reasoningEffort);
+            return executeInstrumentedRequest({
+              method: 'POST',
+              url: streamUrl,
+              format: opts.format,
+              headers: { ...authHeaders, ...headers },
+              body,
+              apiKeyToRedact: opts.apiKey,
+              timeoutMs: Math.max(opts.timeoutMs ?? 90_000, 180_000),
+              signal: opts.signal,
+              usageGraceMs: 1500,
+              onTextDelta,
+            });
+          })();
 
       usageEntries.push({ module: 'fingerprint', success: res.ok, usage: res.usage });
       if (res.provenance.reportedModel) observedModels.add(res.provenance.reportedModel);
@@ -185,17 +218,31 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
       }
     }
 
+    const effectiveClaimedModel =
+      opts.model === 'default' && observedModels.size > 0
+        ? Array.from(observedModels)[0]
+        : opts.model;
     if (validOutputs.length > 0) {
-      opts.onProgress?.('fingerprint', `正在运行 Dubias (84 模型) + ModelTrace v6 开集归因计算...`);
-      dubiasResult = analyzeWithDubias(validOutputs, opts.model);
-      modelTraceResult = await analyzeWithModelTraceOpenSet(validOutputs, opts.model);
+      opts.onProgress?.(
+        'fingerprint',
+        pickText(
+          locale,
+          `正在运行 Dubias (84 模型) + ModelTrace v6 开集归因计算...`,
+          `Running Dubias (84-model) + ModelTrace v6 open-set attribution...`,
+        ),
+      );
+      dubiasResult = analyzeWithDubias(validOutputs, effectiveClaimedModel);
+      modelTraceResult = await analyzeWithModelTraceOpenSet(validOutputs, effectiveClaimedModel);
     }
   }
 
   // ---------- Layer 2: Adaptive Bayesian Tokenizer Probing ----------
   let tokenizerResult: TokenizerProbeSummary | undefined;
-  if (opts.runTokenizer && !opts.signal?.aborted) {
-    opts.onProgress?.('tokenizer', '正在运行自适应贝叶斯分词器探针 (62 类分词器库)...');
+  if (opts.runTokenizer && !isHarness && opts.baseUrl && opts.apiKey && !opts.signal?.aborted) {
+    opts.onProgress?.(
+      'tokenizer',
+      pickText(locale, '正在运行自适应贝叶斯分词器探针 (62 类分词器库)...', 'Running adaptive Bayesian tokenizer probe (62 classes)...'),
+    );
     tokenizerResult = await runTokenizerProbe({
       baseUrl: opts.baseUrl,
       apiKey: opts.apiKey,
@@ -218,10 +265,16 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
   // ---------- Layer 4: Anti-Degradation Intelligence Sanity Battery ----------
   let antiDegradationResult: AntiDegradationSummary | undefined;
   if (opts.runAntiDegradation && !opts.signal?.aborted) {
-    opts.onProgress?.('anti_degradation', '正在运行防降智/能力体检套件...');
+    opts.onProgress?.(
+      'anti_degradation',
+      pickText(locale, '正在运行防降智/能力体检套件...', 'Running deterministic anti-degradation suite...'),
+    );
     const deg = await runAntiDegradationSuite({
       baseUrl: opts.baseUrl,
       apiKey: opts.apiKey,
+      harness: opts.harness,
+      harnessBinaryPath: opts.harnessBinaryPath,
+      locale,
       model: opts.model,
       format: opts.format,
       quick: opts.quickAntiDegradation,
@@ -229,7 +282,10 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
       signal: opts.signal,
       extraHeaders: opts.extraHeaders,
       onTaskComplete: (task) =>
-        opts.onProgress?.('anti_degradation', `能力体检 [${task.name}]: ${task.score}/100`),
+        opts.onProgress?.(
+          'anti_degradation',
+          pickText(locale, `能力体检 [${task.name}]: ${task.score}/100`, `Capability check [${task.name}]: ${task.score}/100`),
+        ),
     });
     antiDegradationResult = deg.summary;
     deg.usages.forEach((u) => usageEntries.push({ module: 'anti_degradation', success: u.success, usage: u.usage }));
@@ -237,9 +293,12 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
 
   // ---------- Synthesize 4-Layer Composite Verdict ----------
   const reportedModelsObserved = Array.from(observedModels);
+  const effectiveClaimed =
+    opts.model === 'default' && reportedModelsObserved.length > 0 ? reportedModelsObserved[0] : opts.model;
   const modelEchoMatchesRequested =
     reportedModelsObserved.length === 0 ||
-    reportedModelsObserved.every((rep) => modelsMatchLoosely(opts.model, rep));
+    opts.model === 'default' ||
+    reportedModelsObserved.every((rep) => modelsMatchLoosely(effectiveClaimed, rep));
 
   const forensics: ForensicsSignalSummary = {
     reportedModelsObserved,
@@ -253,7 +312,8 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
   };
 
   const synthesized = synthesizeAuthenticityVerdict({
-    claimedModel: opts.model,
+    claimedModel: effectiveClaimed,
+    locale,
     dubias: dubiasResult,
     modelTrace: modelTraceResult,
     tokenizer: tokenizerResult,
@@ -278,6 +338,7 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
 
 function synthesizeAuthenticityVerdict(input: {
   claimedModel: string;
+  locale: ReportLocale;
   dubias?: AuthenticityReport['dubias'];
   modelTrace?: AuthenticityReport['modelTraceOpenSet'];
   tokenizer?: TokenizerProbeSummary;
@@ -290,6 +351,7 @@ function synthesizeAuthenticityVerdict(input: {
   reasons: string[];
   warnings: string[];
 } {
+  const { locale } = input;
   const reasons: string[] = [];
   const warnings: string[] = [];
 
@@ -297,7 +359,7 @@ function synthesizeAuthenticityVerdict(input: {
     return {
       overallVerdict: 'not_run',
       confidenceScore: 0,
-      summary: '未启用真实性与防降智检测模块。',
+      summary: pickText(locale, '未启用真实性与防降智检测模块。', 'Authenticity and anti-degradation modules were not enabled.'),
       reasons,
       warnings,
     };
@@ -313,23 +375,51 @@ function synthesizeAuthenticityVerdict(input: {
     if (d.decision === 'not_model') {
       hardSpoofEvidence += 2;
       score -= 45;
-      warnings.push(`数字指纹判定为非语言模型回答 (${d.evidenceReason})`);
+      warnings.push(
+        pickText(
+          locale,
+          `数字指纹判定为非语言模型回答 (${d.evidenceReason})`,
+          `Number fingerprint flagged output as non-LLM / synthetic sequence (${d.evidenceReason})`,
+        ),
+      );
     } else if (d.expectedMatch === 'match') {
-      const pct = d.probability !== null ? `${(d.probability * 100).toFixed(1)}%` : '排名第 1';
+      const pct = d.probability !== null ? `${(d.probability * 100).toFixed(1)}%` : pickText(locale, '排名第 1', 'Rank #1');
       strongMatchEvidence += d.probability !== null && d.probability >= 0.8 ? 2 : 1;
       score += d.probability !== null && d.probability >= 0.8 ? 22 : 14;
-      reasons.push(`Dubias 84 模型指纹匹配：最接近 ${d.predictionName}（${pct}），与声明型号一致。`);
+      reasons.push(
+        pickText(
+          locale,
+          `Dubias 84 模型指纹匹配：最接近 ${d.predictionName}（${pct}），与声明型号一致。`,
+          `Dubias 84-model fingerprint match: top candidate ${d.predictionName} (${pct}) matches claimed model.`,
+        ),
+      );
     } else if (d.expectedMatch === 'mismatch') {
-      const pct = d.probability !== null ? `${(d.probability * 100).toFixed(1)}%` : '排名第 1';
+      const pct = d.probability !== null ? `${(d.probability * 100).toFixed(1)}%` : pickText(locale, '排名第 1', 'Rank #1');
       hardSpoofEvidence += d.probability !== null && d.probability >= 0.75 ? 2 : 1;
       score -= d.probability !== null && d.probability >= 0.75 ? 45 : 30;
       warnings.push(
-        `Dubias 指纹偏离：声明 ${input.claimedModel}（期望 ${d.expectedCategory}），但实际输出最像 ${d.predictionName}（${pct}）。`,
+        pickText(
+          locale,
+          `Dubias 指纹偏离：声明 ${input.claimedModel}（期望 ${d.expectedCategory}），但实际输出最像 ${d.predictionName}（${pct}）。`,
+          `Dubias fingerprint mismatch: claimed ${input.claimedModel} (expected ${d.expectedCategory}), but output best matches ${d.predictionName} (${pct}).`,
+        ),
       );
     } else if (d.expectedMatch === 'unregistered') {
-      reasons.push(`声明模型 ${input.claimedModel} 未收录于 84 模型指纹库，库内最接近模型为 ${d.predictionName}。`);
+      reasons.push(
+        pickText(
+          locale,
+          `声明模型 ${input.claimedModel} 未收录于 84 模型指纹库，库内最接近模型为 ${d.predictionName}。`,
+          `Claimed model ${input.claimedModel} is not in the 84-model reference bank; nearest in-bank model is ${d.predictionName}.`,
+        ),
+      );
     } else {
-      warnings.push(`Dubias 指纹置信度不足（Top-1: ${d.predictionName}），无法仅凭数字指纹确认。`);
+      warnings.push(
+        pickText(
+          locale,
+          `Dubias 指纹置信度不足（Top-1: ${d.predictionName}），无法仅凭数字指纹确认。`,
+          `Dubias fingerprint confidence is insufficient (Top-1: ${d.predictionName}) for standalone attribution.`,
+        ),
+      );
     }
   }
 
@@ -340,16 +430,30 @@ function synthesizeAuthenticityVerdict(input: {
       strongMatchEvidence += 1;
       score += 8;
       reasons.push(
-        `ModelTrace v6 开集检验通过：接受归因为 ${mt.acceptedModel}（p=${(mt.probability * 100).toFixed(1)}%，未知概率 ${(mt.unknownProbability * 100).toFixed(1)}%）。`,
+        pickText(
+          locale,
+          `ModelTrace v6 开集检验通过：接受归因为 ${mt.acceptedModel}（p=${(mt.probability * 100).toFixed(1)}%，未知概率 ${(mt.unknownProbability * 100).toFixed(1)}%）。`,
+          `ModelTrace v6 open-set check passed: attributed to ${mt.acceptedModel} (p=${(mt.probability * 100).toFixed(1)}%, unknown=${(mt.unknownProbability * 100).toFixed(1)}%).`,
+        ),
       );
     } else if (mt.acceptedModel && mt.expectedCategory && mt.acceptedModel !== mt.expectedCategory) {
       hardSpoofEvidence += 1;
       score -= 20;
       warnings.push(
-        `ModelTrace v6 开集检验警报：显著归因到其他模型 ${mt.acceptedModel}（p=${(mt.probability * 100).toFixed(1)}%），而非 ${mt.expectedCategory}。`,
+        pickText(
+          locale,
+          `ModelTrace v6 开集检验警报：显著归因到其他模型 ${mt.acceptedModel}（p=${(mt.probability * 100).toFixed(1)}%），而非 ${mt.expectedCategory}。`,
+          `ModelTrace v6 open-set alert: strongly attributed to ${mt.acceptedModel} (p=${(mt.probability * 100).toFixed(1)}%) instead of ${mt.expectedCategory}.`,
+        ),
       );
-    } else if (mt.rejectReasonZh) {
-      reasons.push(`ModelTrace v6 开集检验未达强接受阈值（${mt.rejectReasonZh}，未知概率 ${(mt.unknownProbability * 100).toFixed(1)}%）。`);
+    } else if (mt.rejectReason || mt.rejectReasonZh) {
+      reasons.push(
+        pickText(
+          locale,
+          `ModelTrace v6 开集检验未达强接受阈值（${mt.rejectReasonZh ?? mt.rejectReason}，未知概率 ${(mt.unknownProbability * 100).toFixed(1)}%）。`,
+          `ModelTrace v6 open-set did not reach strong acceptance (${mt.rejectReason ?? mt.rejectReasonZh}, unknown=${(mt.unknownProbability * 100).toFixed(1)}%).`,
+        ),
+      );
     }
   }
 
@@ -360,22 +464,42 @@ function synthesizeAuthenticityVerdict(input: {
       strongMatchEvidence += 1;
       score += 8;
       reasons.push(
-        `分词器探针一致：${t.verdictKind === 'unknown' ? '非开源专有分词器' : `${t.topClassSeries} (${t.topLab})`}，符合 ${t.claimCheck.vendor} 预期（后验 ${(t.claimCheck.probability * 100).toFixed(1)}%）。`,
+        pickText(
+          locale,
+          `分词器探针一致：${t.verdictKind === 'unknown' ? '非开源专有分词器' : `${t.topClassSeries} (${t.topLab})`}，符合 ${t.claimCheck.vendor} 预期（后验 ${(t.claimCheck.probability * 100).toFixed(1)}%）。`,
+          `Tokenizer probe consistent: ${t.verdictKind === 'unknown' ? 'proprietary/closed tokenizer' : `${t.topClassSeries} (${t.topLab})`}, matching ${t.claimCheck.vendor} (posterior ${(t.claimCheck.probability * 100).toFixed(1)}%).`,
+        ),
       );
     } else if (t.claimCheck?.status === 'inconsistent') {
       hardSpoofEvidence += 2;
       score -= 35;
       warnings.push(
-        `分词器探针严重不一致！实际命中 ${t.topClassSeries ?? t.topClassId ?? '未知'}（${t.topLab ?? ''}），与声明模型预期分词器冲突（一致概率仅 ${(t.claimCheck.probability * 100).toFixed(1)}%）。`,
+        pickText(
+          locale,
+          `分词器探针严重不一致！实际命中 ${t.topClassSeries ?? t.topClassId ?? '未知'}（${t.topLab ?? ''}），与声明模型预期分词器冲突（一致概率仅 ${(t.claimCheck.probability * 100).toFixed(1)}%）。`,
+          `Tokenizer mismatch! Observed ${t.topClassSeries ?? t.topClassId ?? 'unknown'} (${t.topLab ?? ''}), conflicting with expected tokenizer (match prob ${(t.claimCheck.probability * 100).toFixed(1)}%).`,
+        ),
       );
     }
     if (t.baselineDrift) {
       score -= 8;
-      warnings.push(`检测到输入基线 token 漂移 (${t.baselineTokens.join(' → ')})，上游可能存在动态隐式系统提示注入。`);
+      warnings.push(
+        pickText(
+          locale,
+          `检测到输入基线 token 漂移 (${t.baselineTokens.join(' → ')})，上游可能存在动态隐式系统提示注入。`,
+          `Input baseline token drift detected (${t.baselineTokens.join(' -> ')}), suggesting dynamic hidden system prompt injection.`,
+        ),
+      );
     }
     if ((t.estimatedHiddenOverheadTokens ?? 0) > 120) {
       score -= 6;
-      warnings.push(`空模板基线输入额外开销约 ${t.estimatedHiddenOverheadTokens} tokens，上游可能静默注入了隐藏 System Prompt。`);
+      warnings.push(
+        pickText(
+          locale,
+          `空模板基线输入额外开销约 ${t.estimatedHiddenOverheadTokens} tokens，上游可能静默注入了隐藏 System Prompt。`,
+          `Empty-wrapper baseline has ~${t.estimatedHiddenOverheadTokens} extra tokens of hidden system prompt overhead.`,
+        ),
+      );
     }
   }
 
@@ -383,26 +507,52 @@ function synthesizeAuthenticityVerdict(input: {
   if (!input.forensics.modelEchoMatchesRequested) {
     score -= 10;
     warnings.push(
-      `响应体回传模型名 (${input.forensics.reportedModelsObserved.join(', ')}) 与请求模型名 (${input.claimedModel}) 不一致。`,
+      pickText(
+        locale,
+        `响应体回传模型名 (${input.forensics.reportedModelsObserved.join(', ')}) 与请求模型名 (${input.claimedModel}) 不一致。`,
+        `Echoed model ID (${input.forensics.reportedModelsObserved.join(', ')}) differs from requested model (${input.claimedModel}).`,
+      ),
     );
   }
   if (input.forensics.signatureIntegrityStatus === 'pass') {
     strongMatchEvidence += 1;
     score += 7;
-    reasons.push('Thinking 签名篡改取证通过：上游严格校验签名并拒绝被篡改的 thinking block。');
+    reasons.push(
+      pickText(
+        locale,
+        'Thinking 签名篡改取证通过：上游严格校验签名并拒绝被篡改的 thinking block。',
+        'Thinking signature tamper forensics passed: upstream strictly verified and rejected corrupted thinking signatures.',
+      ),
+    );
   } else if (input.forensics.signatureIntegrityStatus === 'fail') {
     hardSpoofEvidence += 1;
     score -= 22;
     warnings.push(
-      `Thinking 签名取证失败：${input.forensics.signatureIntegrityDetail ?? '篡改 signature 仍返回 HTTP 200，疑似思考块被丢弃或经非官方通道转译。'}`,
+      pickText(
+        locale,
+        `Thinking 签名取证失败：${input.forensics.signatureIntegrityDetail ?? '篡改 signature 仍返回 HTTP 200，疑似思考块被丢弃或经非官方通道转译。'}`,
+        `Thinking signature forensics failed: ${input.forensics.signatureIntegrityDetail ?? 'tampered signature returned HTTP 200 (possible thinking-block stripping or unofficial proxy).'}`,
+      ),
     );
   }
   if (input.forensics.thinkingDropStatus === 'fail') {
     score -= 12;
-    warnings.push(`Thinking 回放计费异常：${input.forensics.thinkingDropDetail ?? '回放 thinking block 未增加输入 token，疑似上游静默丢弃思维链。'}`);
+    warnings.push(
+      pickText(
+        locale,
+        `Thinking 回放计费异常：${input.forensics.thinkingDropDetail ?? '回放 thinking block 未增加输入 token，疑似上游静默丢弃思维链。'}`,
+        `Thinking replay accounting anomaly: ${input.forensics.thinkingDropDetail ?? 'replaying thinking blocks did not affect input token accounting.'}`,
+      ),
+    );
   }
   if (input.forensics.proxyBufferingIncidents > 0) {
-    warnings.push(`检测到 ${input.forensics.proxyBufferingIncidents} 次疑似伪流式/代理缓冲现象（长回复在极短窗口或极少分片内突发吐完）。`);
+    warnings.push(
+      pickText(
+        locale,
+        `检测到 ${input.forensics.proxyBufferingIncidents} 次疑似伪流式/代理缓冲现象（长回复在极短窗口或极少分片内突发吐完）。`,
+        `Detected ${input.forensics.proxyBufferingIncidents} suspected proxy-buffered / fake SSE stream incident(s).`,
+      ),
+    );
   }
 
   // 5. Anti-Degradation Intelligence Sanity Battery
@@ -410,14 +560,32 @@ function synthesizeAuthenticityVerdict(input: {
     const deg = input.antiDegradation;
     if (deg.overallScore >= 85) {
       score += 8;
-      reasons.push(`防降智能力体检优秀：${deg.overallScore}/100（通过 ${deg.passedCount}/${deg.totalCount} 项确定性高难度基准任务）。`);
+      reasons.push(
+        pickText(
+          locale,
+          `防降智能力体检优秀：${deg.overallScore}/100（通过 ${deg.passedCount}/${deg.totalCount} 项确定性高难度基准任务）。`,
+          `Anti-degradation benchmark strong: ${deg.overallScore}/100 (${deg.passedCount}/${deg.totalCount} deterministic tasks passed).`,
+        ),
+      );
     } else if (deg.overallScore >= 60) {
       score -= 8;
-      warnings.push(`防降智能力体检偏弱：${deg.overallScore}/100（通过 ${deg.passedCount}/${deg.totalCount} 项），存在一定程度降智或推理受限风险。`);
+      warnings.push(
+        pickText(
+          locale,
+          `防降智能力体检偏弱：${deg.overallScore}/100（通过 ${deg.passedCount}/${deg.totalCount} 项），存在一定程度降智或推理受限风险。`,
+          `Anti-degradation benchmark below optimal: ${deg.overallScore}/100 (${deg.passedCount}/${deg.totalCount} passed); possible degradation or constrained reasoning.`,
+        ),
+      );
       warnings.push(...deg.degradationFlags);
     } else {
       score -= 25;
-      warnings.push(`防降智能力体检不及格：仅 ${deg.overallScore}/100（通过 ${deg.passedCount}/${deg.totalCount} 项），疑似严重降智、强量化或被替换为小模型！`);
+      warnings.push(
+        pickText(
+          locale,
+          `防降智能力体检不及格：仅 ${deg.overallScore}/100（通过 ${deg.passedCount}/${deg.totalCount} 项），疑似严重降智、强量化或被替换为小模型！`,
+          `Anti-degradation benchmark failed: ${deg.overallScore}/100 (${deg.passedCount}/${deg.totalCount} passed); suspected heavy degradation, quantization, or model substitution!`,
+        ),
+      );
       warnings.push(...deg.degradationFlags);
     }
   }
@@ -440,13 +608,37 @@ function synthesizeAuthenticityVerdict(input: {
   }
 
   const summaryMap: Record<AuthenticityVerdict, string> = {
-    verified_authentic: `多维交叉验证高度可信（${confidenceScore}/100）：数字行为指纹、分词器/协议取证及能力体检均符合 ${input.claimedModel}，未发现掺水或降智迹象。`,
-    likely_authentic: `基本符合预期模型 ${input.claimedModel}（${confidenceScore}/100），主要指标一致，建议结合告警明细持续抽检。`,
-    suspected_mismatch: `存在异常信号（${confidenceScore}/100）：部分核心证据与声明模型 ${input.claimedModel} 不符，疑似存在路由混用、参数阉割或降智。`,
-    likely_spoofed: `高风险疑似偷换模型或严重掺水（${confidenceScore}/100）：多项独立指纹/分词器/取证信号与 ${input.claimedModel} 显著冲突！`,
-    uncertain: `证据尚不足以给出强归因结论（${confidenceScore}/100），建议多轮抽检或补充协议取证。`,
-    unregistered: `模型 ${input.claimedModel} 未收录于默认数字指纹库，已给出最接近候选及能力体检评分（${confidenceScore}/100）。`,
-    not_run: '未运行真实性检测。',
+    verified_authentic: pickText(
+      locale,
+      `多维交叉验证高度可信（${confidenceScore}/100）：数字行为指纹、分词器/协议取证及能力体检均符合 ${input.claimedModel}，未发现掺水或降智迹象。`,
+      `High-confidence multi-layer verification (${confidenceScore}/100): behavioral fingerprint, forensics, and capability tests align with ${input.claimedModel} with no signs of spoofing or degradation.`,
+    ),
+    likely_authentic: pickText(
+      locale,
+      `基本符合预期模型 ${input.claimedModel}（${confidenceScore}/100），主要指标一致，建议结合告警明细持续抽检。`,
+      `Likely authentic ${input.claimedModel} (${confidenceScore}/100): primary signals align; review any minor advisories below.`,
+    ),
+    suspected_mismatch: pickText(
+      locale,
+      `存在异常信号（${confidenceScore}/100）：部分核心证据与声明模型 ${input.claimedModel} 不符，疑似存在路由混用、参数阉割或降智。`,
+      `Anomalous signals detected (${confidenceScore}/100): core evidence conflicts with claimed model ${input.claimedModel}; possible routing mix-up or degradation.`,
+    ),
+    likely_spoofed: pickText(
+      locale,
+      `高风险疑似偷换模型或严重掺水（${confidenceScore}/100）：多项独立指纹/分词器/取证信号与 ${input.claimedModel} 显著冲突！`,
+      `High risk of model spoofing or severe degradation (${confidenceScore}/100): multiple independent signals contradict ${input.claimedModel}!`,
+    ),
+    uncertain: pickText(
+      locale,
+      `证据尚不足以给出强归因结论（${confidenceScore}/100），建议多轮抽检或补充协议取证。`,
+      `Insufficient evidence for strong attribution (${confidenceScore}/100); run additional samples or full forensic checks.`,
+    ),
+    unregistered: pickText(
+      locale,
+      `模型 ${input.claimedModel} 未收录于默认数字指纹库，已给出最接近候选及能力体检评分（${confidenceScore}/100）。`,
+      `Model ${input.claimedModel} is not in the bundled reference bank; nearest candidates and capability benchmark scores are reported (${confidenceScore}/100).`,
+    ),
+    not_run: pickText(locale, '未运行真实性检测。', 'Authenticity verification was not run.'),
   };
 
   return {

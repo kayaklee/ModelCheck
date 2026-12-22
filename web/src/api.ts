@@ -2,9 +2,13 @@ import type {
   AuditConfig,
   AuditProgressEvent,
   AuditReport,
+  HarnessInstallStatus,
+  HarnessName,
+  HarnessPreflightResult,
   HealthInfo,
   HistorySummaryRow,
   ModelDiscoveryResult,
+  ReportLocale,
 } from './types';
 
 export async function fetchHealth(): Promise<HealthInfo> {
@@ -13,11 +17,36 @@ export async function fetchHealth(): Promise<HealthInfo> {
   return res.json();
 }
 
-export async function apiDiscoverModels(baseUrl: string, apiKey: string): Promise<ModelDiscoveryResult> {
+export async function apiListHarnesses(): Promise<HarnessInstallStatus[]> {
+  const res = await fetch('/api/harnesses');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  return data.items ?? [];
+}
+
+export async function apiPreflightHarness(
+  harness: HarnessName,
+  locale?: ReportLocale | 'auto',
+): Promise<HarnessPreflightResult> {
+  const res = await fetch('/api/harnesses/preflight', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ harness, locale }),
+  });
+  const data = await res.json();
+  if (!res.ok && !data?.harness) throw new Error(data.error || `HTTP ${res.status}`);
+  return data as HarnessPreflightResult;
+}
+
+export async function apiDiscoverModels(
+  params:
+    | { baseUrl: string; apiKey: string; harness?: undefined; locale?: ReportLocale | 'auto' }
+    | { harness: HarnessName; baseUrl?: undefined; apiKey?: undefined; locale?: ReportLocale | 'auto' },
+): Promise<ModelDiscoveryResult & { preflight?: HarnessPreflightResult }> {
   const res = await fetch('/api/discover', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ baseUrl, apiKey }),
+    body: JSON.stringify(params),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
@@ -95,6 +124,12 @@ export function subscribeAuditEvents(
   return () => es.close();
 }
 
-export function exportUrl(id: string, format: 'json' | 'md' | 'html'): string {
-  return `/api/audits/${encodeURIComponent(id)}/export?format=${format}`;
+export function exportUrl(
+  id: string,
+  format: 'json' | 'md' | 'html' | 'pdf',
+  lang?: ReportLocale | 'auto',
+): string {
+  const qs = new URLSearchParams({ format });
+  if (lang && lang !== 'auto') qs.set('lang', lang);
+  return `/api/audits/${encodeURIComponent(id)}/export?${qs.toString()}`;
 }

@@ -3,18 +3,24 @@ import type {
   AssertionResult,
   BoundaryProbeItem,
   BoundaryReport,
+  HarnessName,
   LongContextTierResult,
   NormalizedUsage,
 } from '../types.js';
 import { estimateTokens, executeInstrumentedRequest } from '../http-client.js';
+import { executeHarnessPrompt } from '../harness/runner.js';
+import { pickText, type ReportLocale } from '../locale.js';
 import { endpointForFormat, resolveEndpoints } from '../url-resolver.js';
 import { round2 } from '../stats.js';
 import { randomOcrCode } from '../attachments.js';
 import { parseJsonSafe } from '../protocol/helpers.js';
 
 export interface RunBoundarySuiteOptions {
-  baseUrl: string;
-  apiKey: string;
+  baseUrl?: string;
+  apiKey?: string;
+  harness?: HarnessName;
+  harnessBinaryPath?: string;
+  locale?: ReportLocale;
   model: string;
   format: ApiFormat;
   /** Target context sizes (in estimated tokens) for the long-context needle & truncation ladder. */
@@ -149,12 +155,41 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
   report: BoundaryReport;
   usages: { success: boolean; pureText: boolean; label: string; usage?: NormalizedUsage }[];
 }> {
+  const locale: ReportLocale = opts.locale ?? 'zh';
   const tiers = opts.contextTiers && opts.contextTiers.length > 0 ? opts.contextTiers : [16_000, 48_000];
-  const endpoints = resolveEndpoints(opts.baseUrl);
+  const isHarness = Boolean(opts.harness);
+  const endpoints = !isHarness && opts.baseUrl ? resolveEndpoints(opts.baseUrl) : undefined;
   const authHeaders: Record<string, string> = { ...(opts.extraHeaders ?? {}) };
-  if (opts.format === 'anthropic') authHeaders['x-api-key'] = opts.apiKey;
-  else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
-  else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
+  if (!isHarness && opts.apiKey) {
+    if (opts.format === 'anthropic') authHeaders['x-api-key'] = opts.apiKey;
+    else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
+    else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
+  }
+
+  const sendPrompt = (prompt: string, maxTokens: number, stream: boolean, timeoutMs: number) => {
+    if (opts.harness) {
+      return executeHarnessPrompt({
+        harness: opts.harness,
+        binaryPath: opts.harnessBinaryPath,
+        model: opts.model,
+        prompt,
+        timeoutMs,
+        signal: opts.signal,
+      });
+    }
+    const { headers, body } = buildTextRequest(opts.format, opts.model, prompt, maxTokens, stream);
+    const url = endpointForFormat(endpoints!, opts.format, opts.model, stream);
+    return executeInstrumentedRequest({
+      method: 'POST',
+      url,
+      format: opts.format,
+      headers: { ...authHeaders, ...headers },
+      body,
+      apiKeyToRedact: opts.apiKey,
+      timeoutMs,
+      signal: opts.signal,
+    });
+  };
 
   const probes: BoundaryProbeItem[] = [];
   const contextTierResults: LongContextTierResult[] = [];
@@ -167,20 +202,15 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
 
   for (const targetTokens of tiers) {
     if (opts.signal?.aborted) break;
-    opts.onProgress?.(`边界测试：超长上下文阶梯 (${Math.round(targetTokens / 1000)}k tokens 三位置大海捞针)...`);
+    opts.onProgress?.(
+      pickText(
+        locale,
+        `边界测试：超长上下文阶梯 (${Math.round(targetTokens / 1000)}k tokens 三位置大海捞针)...`,
+        `Boundary test: stepped long-context (${Math.round(targetTokens / 1000)}k tokens H/M/T needles)...`,
+      ),
+    );
     const fixture = buildLongContextNeedlePrompt(targetTokens);
-    const { headers, body } = buildTextRequest(opts.format, opts.model, fixture.prompt, 512, true);
-    const url = endpointForFormat(endpoints, opts.format, opts.model, true);
-    const res = await executeInstrumentedRequest({
-      method: 'POST',
-      url,
-      format: opts.format,
-      headers: { ...authHeaders, ...headers },
-      body,
-      apiKeyToRedact: opts.apiKey,
-      timeoutMs: Math.max(opts.timeoutMs ?? 90_000, 120_000),
-      signal: opts.signal,
-    });
+    const res = await sendPrompt(fixture.prompt, 512, true, Math.max(opts.timeoutMs ?? 90_000, 120_000));
 
     usages.push({
       success: res.ok,
@@ -238,22 +268,46 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
 
     if (silentTrunc) {
       warnings.push(
-        `🚨 疑似静默截断超长上下文 (${kLabel})：发送估算 ${fixture.estimatedTokens} tok，上报输入 ${reportedIn ?? '-'} tok (比值 ${inputRatio ?? '-'}x)，三段针召回 ${recallCount}/3！`,
+        pickText(
+          locale,
+          `🚨 疑似静默截断超长上下文 (${kLabel})：发送估算 ${fixture.estimatedTokens} tok，上报输入 ${reportedIn ?? '-'} tok (比值 ${inputRatio ?? '-'}x)，三段针召回 ${recallCount}/3！`,
+          `🚨 Suspected silent long-context truncation (${kLabel}): sent ~${fixture.estimatedTokens} tok, reported ${reportedIn ?? '-'} tok (${inputRatio ?? '-'}x), needle recall ${recallCount}/3!`,
+        ),
       );
     } else if (!res.ok) {
-      warnings.push(`超长上下文 ${kLabel} 请求失败 (HTTP ${res.httpStatus}): ${(res.error ?? '').slice(0, 100)}`);
+      warnings.push(
+        pickText(
+          locale,
+          `超长上下文 ${kLabel} 请求失败 (HTTP ${res.httpStatus}): ${(res.error ?? '').slice(0, 100)}`,
+          `Long-context ${kLabel} request failed (HTTP ${res.httpStatus}): ${(res.error ?? '').slice(0, 100)}`,
+        ),
+      );
     } else if (recallCount < 3) {
-      warnings.push(`超长上下文 ${kLabel} 召回不完整 (${recallCount}/3: H=${headFound}, M=${midFound}, T=${tailFound})。`);
+      warnings.push(
+        pickText(
+          locale,
+          `超长上下文 ${kLabel} 召回不完整 (${recallCount}/3: H=${headFound}, M=${midFound}, T=${tailFound})。`,
+          `Long-context ${kLabel} incomplete recall (${recallCount}/3: H=${headFound}, M=${midFound}, T=${tailFound}).`,
+        ),
+      );
     }
 
     probes.push({
       id: `boundary.long_context_${kLabel}`,
-      name: `超长上下文阶梯 (${kLabel} 三位置大海捞针与防截断)`,
+      name: pickText(
+        locale,
+        `超长上下文阶梯 (${kLabel} 三位置大海捞针与防截断)`,
+        `Long-Context Ladder (${kLabel} Head/Mid/Tail Needles)`,
+      ),
       category: 'long_context',
       status: res.ok && recallCount === 3 && !silentTrunc ? 'pass' : res.ok && recallCount >= 2 && !silentTrunc ? 'warn' : 'fail',
       latencyMs: Math.round(res.timing.totalMs),
       diagnostic: res.ok
-        ? `召回 ${recallCount}/3 (H=${headFound ? '✓' : '✗'} M=${midFound ? '✓' : '✗'} T=${tailFound ? '✓' : '✗'}) · 上报输入 ${reportedIn ?? '-'} / 估算 ${fixture.estimatedTokens} (${inputRatio ?? '-'}x) · TTFT ${res.timing.ttftMs ?? '-'}ms`
+        ? pickText(
+            locale,
+            `召回 ${recallCount}/3 (H=${headFound ? '✓' : '✗'} M=${midFound ? '✓' : '✗'} T=${tailFound ? '✓' : '✗'}) · 上报输入 ${reportedIn ?? '-'} / 估算 ${fixture.estimatedTokens} (${inputRatio ?? '-'}x) · TTFT ${res.timing.ttftMs ?? '-'}ms`,
+            `Recall ${recallCount}/3 (H=${headFound ? '✓' : '✗'} M=${midFound ? '✓' : '✗'} T=${tailFound ? '✓' : '✗'}) · Reported ${reportedIn ?? '-'} / Est ${fixture.estimatedTokens} (${inputRatio ?? '-'}x) · TTFT ${res.timing.ttftMs ?? '-'}ms`,
+          )
         : `HTTP ${res.httpStatus}: ${res.error ?? 'failed'}`,
       assertions,
     });
@@ -265,42 +319,26 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
   // 2. Short Timeout Abort & Immediate Recovery Check
   let timeoutRecoveryOk = false;
   if (!opts.signal?.aborted) {
-    opts.onProgress?.('边界测试：主动短超时断连与即时恢复检查...');
-    const urlNonStream = endpointForFormat(endpoints, opts.format, opts.model, false);
-    const slowReq = buildTextRequest(
-      opts.format,
-      opts.model,
+    opts.onProgress?.(
+      pickText(locale, '边界测试：主动短超时断连与即时恢复检查...', 'Boundary test: tight timeout abort & immediate recovery...'),
+    );
+    const abortRes = await sendPrompt(
       'Write a detailed 300-word explanation of how distributed Raft consensus handles network partitions.',
       512,
       false,
+      isHarness ? 450 : 120,
     );
-    // Intentionally tight 120ms timeout to trigger clean client abort/timeout
-    const abortRes = await executeInstrumentedRequest({
-      method: 'POST',
-      url: urlNonStream,
-      format: opts.format,
-      headers: { ...authHeaders, ...slowReq.headers },
-      body: slowReq.body,
-      apiKeyToRedact: opts.apiKey,
-      timeoutMs: 120,
-      signal: opts.signal,
-    });
 
     // Immediately verify clean recovery with a normal follow-up request
-    const recoverReq = buildTextRequest(opts.format, opts.model, 'Reply with ONLY the token RECOVER_OK.', 64, false);
-    const recoverRes = await executeInstrumentedRequest({
-      method: 'POST',
-      url: urlNonStream,
-      format: opts.format,
-      headers: { ...authHeaders, ...recoverReq.headers },
-      body: recoverReq.body,
-      apiKeyToRedact: opts.apiKey,
-      timeoutMs: Math.min(opts.timeoutMs ?? 60_000, 45_000),
-      signal: opts.signal,
-    });
+    const recoverRes = await sendPrompt(
+      'Reply with ONLY the token RECOVER_OK.',
+      64,
+      false,
+      Math.min(opts.timeoutMs ?? 60_000, 45_000),
+    );
     usages.push({
       success: recoverRes.ok,
-      pureText: (recoverRes.usage.reasoningTokens ?? 0) === 0,
+      pureText: !isHarness && (recoverRes.usage.reasoningTokens ?? 0) === 0,
       label: 'boundary.timeout_recovery',
       usage: recoverRes.usage,
     });
@@ -309,16 +347,26 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
     const recovered = recoverRes.ok && recoverRes.text.includes('RECOVER_OK');
     timeoutRecoveryOk = cleanAbortOrFast && recovered;
     if (!recovered) {
-      warnings.push(`客户端超时断连后，紧邻的恢复请求失败 (HTTP ${recoverRes.httpStatus}: ${recoverRes.error ?? ''})。`);
+      warnings.push(
+        pickText(
+          locale,
+          `客户端超时断连后，紧邻的恢复请求失败 (HTTP ${recoverRes.httpStatus}: ${recoverRes.error ?? ''})。`,
+          `Immediate follow-up request failed after client timeout abort (HTTP ${recoverRes.httpStatus}: ${recoverRes.error ?? ''}).`,
+        ),
+      );
     }
 
     probes.push({
       id: 'boundary.timeout_abort_recovery',
-      name: '主动超时断连与连接恢复 (Timeout & Abort Recovery)',
+      name: pickText(locale, '主动超时断连与连接恢复 (Timeout & Abort Recovery)', 'Timeout Abort & Immediate Recovery'),
       category: 'timeout_recovery',
       status: timeoutRecoveryOk ? 'pass' : 'fail',
       latencyMs: Math.round(abortRes.timing.totalMs + recoverRes.timing.totalMs),
-      diagnostic: `短超时触发=${abortRes.errorCategory ?? (abortRes.ok ? 'fast_200' : `HTTP ${abortRes.httpStatus}`)} (${Math.round(abortRes.timing.totalMs)}ms) -> 恢复请求=${recoverRes.httpStatus} (${Math.round(recoverRes.timing.totalMs)}ms)`,
+      diagnostic: pickText(
+        locale,
+        `短超时触发=${abortRes.errorCategory ?? (abortRes.ok ? 'fast_200' : `HTTP ${abortRes.httpStatus}`)} (${Math.round(abortRes.timing.totalMs)}ms) -> 恢复请求=${recoverRes.httpStatus} (${Math.round(recoverRes.timing.totalMs)}ms)`,
+        `Abort=${abortRes.errorCategory ?? (abortRes.ok ? 'fast_200' : `HTTP ${abortRes.httpStatus}`)} (${Math.round(abortRes.timing.totalMs)}ms) -> Recovery=${recoverRes.httpStatus} (${Math.round(recoverRes.timing.totalMs)}ms)`,
+      ),
       assertions: [
         { name: 'tight_timeout_handled_cleanly', passed: cleanAbortOrFast, severity: 'assertion', expected: 'timeout or fast 200', actual: abortRes.errorCategory ?? `HTTP ${abortRes.httpStatus}` },
         { name: 'immediate_followup_recovers', passed: recovered, severity: 'assertion', expected: 'HTTP 200 with RECOVER_OK', actual: recoverRes.ok ? recoverRes.text.trim().slice(0, 60) : `HTTP ${recoverRes.httpStatus}` },
@@ -326,28 +374,18 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
     });
   }
 
-  // 3. Max-Output Truncation Signal Fidelity (finish_reason = length / max_tokens / incomplete)
-  let outputTruncationSignalOk = false;
-  if (!opts.signal?.aborted) {
-    opts.onProgress?.('边界测试：输出上限截断 (finish_reason=length/max_tokens) 信号校验...');
-    const urlNonStream = endpointForFormat(endpoints, opts.format, opts.model, false);
-    const truncReq = buildTextRequest(
-      opts.format,
-      opts.model,
+  // 3. Max-Output Truncation Signal Fidelity (HTTP API mode only — CLI harnesses do not expose raw max_tokens=24)
+  let outputTruncationSignalOk = isHarness;
+  if (!isHarness && !opts.signal?.aborted) {
+    opts.onProgress?.(
+      pickText(locale, '边界测试：输出上限截断 (finish_reason=length/max_tokens) 信号校验...', 'Boundary test: output truncation finish_reason signal...'),
+    );
+    const truncRes = await sendPrompt(
       'List all integers from 1 to 500 separated by commas. Do not stop early.',
       24,
       false,
+      Math.min(opts.timeoutMs ?? 60_000, 45_000),
     );
-    const truncRes = await executeInstrumentedRequest({
-      method: 'POST',
-      url: urlNonStream,
-      format: opts.format,
-      headers: { ...authHeaders, ...truncReq.headers },
-      body: truncReq.body,
-      apiKeyToRedact: opts.apiKey,
-      timeoutMs: Math.min(opts.timeoutMs ?? 60_000, 45_000),
-      signal: opts.signal,
-    });
     usages.push({
       success: truncRes.ok,
       pureText: false,
@@ -359,12 +397,18 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
     outputTruncationSignalOk =
       truncRes.ok && (fr === 'length' || fr === 'max_tokens' || fr === 'incomplete');
     if (truncRes.ok && !outputTruncationSignalOk) {
-      warnings.push(`输出到达 max_tokens=24 上限时，未返回标准截断 finish_reason（实际返回 "${truncRes.finishReason ?? 'missing'}"，客户端无法察觉截断）。`);
+      warnings.push(
+        pickText(
+          locale,
+          `输出到达 max_tokens=24 上限时，未返回标准截断 finish_reason（实际返回 "${truncRes.finishReason ?? 'missing'}"，客户端无法察觉截断）。`,
+          `Hit max_tokens=24 without standard truncation finish_reason (got "${truncRes.finishReason ?? 'missing'}").`,
+        ),
+      );
     }
 
     probes.push({
       id: 'boundary.output_truncation',
-      name: '输出截断信号准确性 (max_tokens -> finish_reason=length)',
+      name: pickText(locale, '输出截断信号准确性 (max_tokens -> finish_reason=length)', 'Output Truncation Signal (finish_reason=length)'),
       category: 'output_truncation',
       status: outputTruncationSignalOk ? 'pass' : truncRes.ok ? 'warn' : 'fail',
       latencyMs: Math.round(truncRes.timing.totalMs),
@@ -379,43 +423,40 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
   // 4. Special Unicode / ZWJ Emoji / Escaping / Backslash Integrity
   let unicodeIntegrityOk = false;
   if (!opts.signal?.aborted) {
-    opts.onProgress?.('边界测试：特殊 Unicode / Emoji / 转义字符无损透传...');
+    opts.onProgress?.(
+      pickText(locale, '边界测试：特殊 Unicode / Emoji / 转义字符无损透传...', 'Boundary test: Unicode / ZWJ Emoji / backslash escaping...'),
+    );
     const tag = `UNI-${randomOcrCode(4)}`;
-    const urlNonStream = endpointForFormat(endpoints, opts.format, opts.model, false);
     const trickyPrompt =
       `Inspect the payload between markers and echo ONLY the exact code inside <CODE>...</CODE>:\n` +
       `Payload: "C:\\new\\tab\\u0000" | 👨‍👩‍👧‍👦🚀 | 中文测试「引号」 | \`\`\`json {"a":1}\`\`\` | <CODE>${tag}</CODE>`;
-    const uniReq = buildTextRequest(opts.format, opts.model, trickyPrompt, 256, false);
-    const uniRes = await executeInstrumentedRequest({
-      method: 'POST',
-      url: urlNonStream,
-      format: opts.format,
-      headers: { ...authHeaders, ...uniReq.headers },
-      body: uniReq.body,
-      apiKeyToRedact: opts.apiKey,
-      timeoutMs: Math.min(opts.timeoutMs ?? 60_000, 45_000),
-      signal: opts.signal,
-    });
+    const uniRes = await sendPrompt(trickyPrompt, 256, false, Math.min(opts.timeoutMs ?? 60_000, 45_000));
     usages.push({
       success: uniRes.ok,
-      pureText: (uniRes.usage.reasoningTokens ?? 0) === 0,
+      pureText: !isHarness && (uniRes.usage.reasoningTokens ?? 0) === 0,
       label: 'boundary.unicode_escaping',
       usage: uniRes.usage,
     });
 
     unicodeIntegrityOk = uniRes.ok && uniRes.text.toUpperCase().includes(tag);
     if (!unicodeIntegrityOk) {
-      warnings.push(`特殊字符/反斜杠/Emoji 转义边界测试失败 (HTTP ${uniRes.httpStatus})，网关可能存在 JSON 序列化或 WAF 误拦截问题。`);
+      warnings.push(
+        pickText(
+          locale,
+          `特殊字符/反斜杠/Emoji 转义边界测试失败 (HTTP ${uniRes.httpStatus})，网关可能存在 JSON 序列化或 WAF 误拦截问题。`,
+          `Special Unicode/backslash/emoji escaping probe failed (HTTP ${uniRes.httpStatus}).`,
+        ),
+      );
     }
 
     probes.push({
       id: 'boundary.unicode_special_chars',
-      name: '特殊 Unicode / Emoji / 反斜杠转义边界',
+      name: pickText(locale, '特殊 Unicode / Emoji / 反斜杠转义边界', 'Unicode, Emoji & Escaping Boundary'),
       category: 'unicode_escaping',
       status: unicodeIntegrityOk ? 'pass' : 'fail',
       latencyMs: Math.round(uniRes.timing.totalMs),
       diagnostic: unicodeIntegrityOk
-        ? `无损透传并准确回显 ${tag}`
+        ? pickText(locale, `无损透传并准确回显 ${tag}`, `Cleanly round-tripped ${tag}`)
         : `HTTP ${uniRes.httpStatus}: ${uniRes.error ?? uniRes.text.slice(0, 80)}`,
       assertions: [
         { name: 'http_200', passed: uniRes.httpStatus === 200, severity: 'assertion', expected: '200', actual: String(uniRes.httpStatus) },

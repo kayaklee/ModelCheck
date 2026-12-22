@@ -3,14 +3,20 @@ import type {
   AntiDegradationTaskResult,
   ApiFormat,
   AssertionResult,
+  HarnessName,
   NormalizedUsage,
 } from '../types.js';
 import { executeInstrumentedRequest } from '../http-client.js';
+import { executeHarnessPrompt } from '../harness/runner.js';
+import { pickText, type ReportLocale } from '../locale.js';
 import { endpointForFormat, resolveEndpoints } from '../url-resolver.js';
 
 export interface RunAntiDegradationOptions {
-  baseUrl: string;
-  apiKey: string;
+  baseUrl?: string;
+  apiKey?: string;
+  harness?: HarnessName;
+  harnessBinaryPath?: string;
+  locale?: ReportLocale;
   model: string;
   format: ApiFormat;
   /** Quick preset runs 3 core tasks; standard/deep runs all 5 tasks. */
@@ -147,7 +153,7 @@ interface TaskSpec {
   evaluate: (text: string) => { assertions: AssertionResult[]; score: number; diagnostic?: string };
 }
 
-function buildTaskSpecs(): TaskSpec[] {
+function buildTaskSpecs(locale: ReportLocale): TaskSpec[] {
   const ledger = buildSyntheticOrderLedger();
 
   // Task 1: Constraint Optimization (unique optimal cost = 32)
@@ -185,7 +191,7 @@ function buildTaskSpecs(): TaskSpec[] {
   //     So J4->R2(9) & J2->R1(9) is the ONLY path < 32, and with J1->R3(4), J3->R3(3), J5->R2(6) total=31 is STRICTLY UNIQUE!
   const task1: TaskSpec = {
     id: 'deg.constraint_optimization',
-    name: 'CI 约束调度最优解 (Constraint Optimization)',
+    name: pickText(locale, 'CI 约束调度最优解 (Constraint Optimization)', 'CI Constraint Scheduling Optimum'),
     category: 'constraint_optimization',
     maxTokens: 8192,
     enableReasoning: true,
@@ -285,7 +291,7 @@ Return ONLY a single valid JSON object (no markdown fences, no commentary):
 
   const task2: TaskSpec = {
     id: 'deg.algorithmic_trace',
-    name: '多步状态机精确推演 (Algorithmic State Trace)',
+    name: pickText(locale, '多步状态机精确推演 (Algorithmic State Trace)', 'Multi-Step Algorithmic State Machine Trace'),
     category: 'algorithmic_reasoning',
     maxTokens: 8192,
     enableReasoning: true,
@@ -330,7 +336,7 @@ Return ONLY a single valid JSON object (no markdown fences):
   // Task 3: Strict Multi-Constraint Instruction Following
   const task3: TaskSpec = {
     id: 'deg.strict_instruction',
-    name: '多约束指令与格式严格遵循 (Strict Constraints)',
+    name: pickText(locale, '多约束指令与格式严格遵循 (Strict Constraints)', 'Strict Multi-Constraint Instruction Following'),
     category: 'strict_instruction',
     maxTokens: 1024,
     prompt: `Follow EVERY constraint strictly. Return ONLY a raw JSON object with NO markdown fences and NO extra text:
@@ -377,7 +383,7 @@ Return ONLY a single valid JSON object (no markdown fences):
   // Task 4: Long-Context Ledger Aggregation & Needle Retrieval (120 records)
   const task4: TaskSpec = {
     id: 'deg.long_context_ledger',
-    name: '长上下文 120 条账本精确聚合 (Long-Context Fidelity)',
+    name: pickText(locale, '长上下文 120 条账本精确聚合 (Long-Context Fidelity)', 'Long-Context 120-Record Ledger Aggregation'),
     category: 'long_context_ledger',
     maxTokens: 8192,
     enableReasoning: true,
@@ -448,7 +454,7 @@ ${ledger.text}
   //   max sum = -5, fixed return = -2.5
   const task5: TaskSpec = {
     id: 'deg.code_bug_diagnosis',
-    name: '隐蔽代码缺陷定位与精确输出 (Code Bug Diagnosis)',
+    name: pickText(locale, '隐蔽代码缺陷定位与精确输出 (Code Bug Diagnosis)', 'Subtle Code Bug Diagnosis'),
     category: 'code_bug_diagnosis',
     maxTokens: 1536,
     prompt: `Analyze this TypeScript function for bugs:
@@ -504,14 +510,18 @@ export async function runAntiDegradationSuite(opts: RunAntiDegradationOptions): 
   summary: AntiDegradationSummary;
   usages: { success: boolean; usage?: NormalizedUsage }[];
 }> {
-  const endpoints = resolveEndpoints(opts.baseUrl);
-  const url = endpointForFormat(endpoints, opts.format, opts.model, false);
+  const locale: ReportLocale = opts.locale ?? 'zh';
+  const isHarness = Boolean(opts.harness);
+  const endpoints = !isHarness && opts.baseUrl ? resolveEndpoints(opts.baseUrl) : undefined;
+  const url = endpoints ? endpointForFormat(endpoints, opts.format, opts.model, false) : '';
   const authHeaders: Record<string, string> = { ...(opts.extraHeaders ?? {}) };
-  if (opts.format === 'anthropic') authHeaders['x-api-key'] = opts.apiKey;
-  else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
-  else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
+  if (!isHarness && opts.apiKey) {
+    if (opts.format === 'anthropic') authHeaders['x-api-key'] = opts.apiKey;
+    else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
+    else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
+  }
 
-  const allSpecs = buildTaskSpecs();
+  const allSpecs = buildTaskSpecs(locale);
   const specs = opts.quick ? [allSpecs[0], allSpecs[2], allSpecs[4]] : allSpecs;
 
   const tasks: AntiDegradationTaskResult[] = [];
@@ -519,21 +529,33 @@ export async function runAntiDegradationSuite(opts: RunAntiDegradationOptions): 
 
   for (const spec of specs) {
     if (opts.signal?.aborted) break;
-    let { headers, body } = buildTextRequest(opts.format, opts.model, spec.prompt, spec.maxTokens, spec.enableReasoning);
-    let res = await executeInstrumentedRequest({
-      method: 'POST',
-      url,
-      format: opts.format,
-      headers: { ...authHeaders, ...headers },
-      body,
-      apiKeyToRedact: opts.apiKey,
-      timeoutMs: opts.timeoutMs ?? 120_000,
-      signal: opts.signal,
-    });
+    let res = opts.harness
+      ? await executeHarnessPrompt({
+          harness: opts.harness,
+          binaryPath: opts.harnessBinaryPath,
+          model: opts.model,
+          prompt: spec.prompt,
+          effort: spec.enableReasoning ? 'medium' : undefined,
+          timeoutMs: opts.timeoutMs ?? 120_000,
+          signal: opts.signal,
+        })
+      : await (() => {
+          const { headers, body } = buildTextRequest(opts.format, opts.model, spec.prompt, spec.maxTokens, spec.enableReasoning);
+          return executeInstrumentedRequest({
+            method: 'POST',
+            url,
+            format: opts.format,
+            headers: { ...authHeaders, ...headers },
+            body,
+            apiKeyToRedact: opts.apiKey,
+            timeoutMs: opts.timeoutMs ?? 120_000,
+            signal: opts.signal,
+          });
+        })();
 
     // If reasoning param caused HTTP 400 on a non-reasoning model, cleanly retry without reasoning param
-    if (!res.ok && res.httpStatus === 400 && spec.enableReasoning) {
-      ({ headers, body } = buildTextRequest(opts.format, opts.model, spec.prompt, spec.maxTokens, false));
+    if (!isHarness && !res.ok && res.httpStatus === 400 && spec.enableReasoning) {
+      const { headers, body } = buildTextRequest(opts.format, opts.model, spec.prompt, spec.maxTokens, false);
       res = await executeInstrumentedRequest({
         method: 'POST',
         url,
@@ -596,15 +618,45 @@ export async function runAntiDegradationSuite(opts: RunAntiDegradationOptions): 
   for (const t of tasks) {
     if (!t.passed) {
       if (t.category === 'long_context_ledger') {
-        degradationFlags.push('长上下文账本精确聚合未达标（警惕上下文截断或注意力退化）');
+        degradationFlags.push(
+          pickText(
+            locale,
+            '长上下文账本精确聚合未达标（警惕上下文截断或注意力退化）',
+            'Long-context ledger aggregation missed target (possible context truncation or attention degradation)',
+          ),
+        );
       } else if (t.category === 'constraint_optimization') {
-        degradationFlags.push('约束优化未求出唯一最优解（警惕推理深度被削弱或小模型替代）');
+        degradationFlags.push(
+          pickText(
+            locale,
+            '约束优化未求出唯一最优解（警惕推理深度被削弱或小模型替代）',
+            'Constraint optimization missed unique optimum (possible reduced reasoning depth or smaller-model substitution)',
+          ),
+        );
       } else if (t.category === 'algorithmic_reasoning') {
-        degradationFlags.push('多步状态机精确推演错误（警惕量化降智或思考预算受限）');
+        degradationFlags.push(
+          pickText(
+            locale,
+            '多步状态机精确推演错误（警惕量化降智或思考预算受限）',
+            'Multi-step state machine trace failed (possible quantization degradation or constrained thinking budget)',
+          ),
+        );
       } else if (t.category === 'strict_instruction') {
-        degradationFlags.push('多约束指令严格遵循失分（警惕低配模型替换或系统提示干扰）');
+        degradationFlags.push(
+          pickText(
+            locale,
+            '多约束指令严格遵循失分（警惕低配模型替换或系统提示干扰）',
+            'Strict multi-constraint instruction following lost points (possible weaker model or system prompt interference)',
+          ),
+        );
       } else if (t.category === 'code_bug_diagnosis') {
-        degradationFlags.push('隐蔽代码缺陷分析错误（警惕推理能力下降）');
+        degradationFlags.push(
+          pickText(
+            locale,
+            '隐蔽代码缺陷分析错误（警惕推理能力下降）',
+            'Subtle code bug diagnosis failed (possible reasoning degradation)',
+          ),
+        );
       }
     }
   }

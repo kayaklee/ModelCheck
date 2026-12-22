@@ -1,0 +1,1133 @@
+import { spawn, execFile } from 'node:child_process';
+import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  DiscoveredModel,
+  HarnessName,
+  HarnessPreflightResult,
+  ModelDiscoveryResult,
+  NormalizedUsage,
+  ProvenanceSignals,
+  RequestEvidence,
+  TimingMetrics,
+} from '../types.js';
+import { estimateTokens, type InstrumentedResponse } from '../http-client.js';
+import { inferModelFamily } from '../model-discovery.js';
+import { pickText, type ReportLocale } from '../locale.js';
+import { computeDistribution, emptyUsage, round2 } from '../stats.js';
+
+export const HARNESS_DISPLAY_NAMES: Record<HarnessName, string> = {
+  claude: 'Claude Code CLI',
+  agy: 'AGY (Antigravity CLI)',
+  codex: 'OpenAI Codex CLI',
+};
+
+const HARNESS_ENV_BIN: Record<HarnessName, string> = {
+  claude: 'MODEL_CHECK_CLAUDE_BIN',
+  agy: 'MODEL_CHECK_AGY_BIN',
+  codex: 'MODEL_CHECK_CODEX_BIN',
+};
+
+export class HarnessPreflightError extends Error {
+  readonly preflight: HarnessPreflightResult;
+  constructor(preflight: HarnessPreflightResult) {
+    super(preflight.error || preflight.authDetail);
+    this.name = 'HarnessPreflightError';
+    this.preflight = preflight;
+  }
+}
+
+export function normalizeHarnessName(raw?: string | null): HarnessName | undefined {
+  if (!raw) return undefined;
+  const norm = raw.trim().toLowerCase().replace(/[\s_]+/g, '-');
+  if (!norm) return undefined;
+  if (norm === 'claude' || norm === 'claude-code' || norm === 'claudecode' || norm === 'cc') return 'claude';
+  if (norm === 'agy' || norm === 'antigravity' || norm === 'antigravity-cli') return 'agy';
+  if (norm === 'codex' || norm === 'openai-codex' || norm === 'codex-cli') return 'codex';
+  throw new Error(`Unsupported local harness "${raw}". Supported values: claude, agy, codex.`);
+}
+
+function isExecutable(filePath: string): boolean {
+  try {
+    accessSync(filePath, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function resolveHarnessBinary(harness: HarnessName): string | null {
+  const envOverride = process.env[HARNESS_ENV_BIN[harness]]?.trim();
+  if (envOverride && existsSync(envOverride)) {
+    return envOverride;
+  }
+
+  const binName = process.platform === 'win32' ? `${harness}.exe` : harness;
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const home = os.homedir();
+  const extraDirs =
+    process.platform === 'win32'
+      ? [path.join(home, '.local', 'bin'), path.join(home, 'AppData', 'Roaming', 'npm')]
+      : [
+          path.join(home, '.local', 'bin'),
+          '/opt/homebrew/bin',
+          '/usr/local/bin',
+          path.join(home, '.npm-global', 'bin'),
+        ];
+
+  const seen = new Set<string>();
+  for (const dir of [...pathDirs, ...extraDirs]) {
+    if (!dir || seen.has(dir)) continue;
+    seen.add(dir);
+    const candidate = path.join(dir, binName);
+    if (existsSync(candidate) && (process.platform === 'win32' || isExecutable(candidate))) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function execCommand(
+  binary: string,
+  args: string[],
+  timeoutMs = 15_000,
+): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }> {
+  return new Promise((resolve) => {
+    let timedOut = false;
+    const child = execFile(
+      binary,
+      args,
+      {
+        timeout: timeoutMs,
+        maxBuffer: 8 * 1024 * 1024,
+        env: process.env,
+      },
+      (err, stdout, stderr) => {
+        if (err && (err as NodeJS.ErrnoException & { killed?: boolean }).killed) {
+          timedOut = true;
+        }
+        const rawCode = (err as { code?: number | string } | null)?.code;
+        const code = err ? (typeof rawCode === 'number' ? rawCode : 1) : 0;
+        resolve({
+          code,
+          stdout: String(stdout ?? ''),
+          stderr: String(stderr ?? ''),
+          timedOut,
+        });
+      },
+    );
+    child.stdin?.end();
+  });
+}
+
+function stripAnsiAndSpinners(raw: string): string {
+  return raw
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\r[^\n]*\r/g, '\r')
+    .replace(/^[^\n]*\r/gm, '');
+}
+
+function extractJsonObject(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const p = JSON.parse(trimmed);
+    if (p && typeof p === 'object' && !Array.isArray(p)) return p as Record<string, unknown>;
+  } catch {
+    // scan for embedded JSON object
+  }
+  const start = trimmed.indexOf('{');
+  const end = trimmed.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    try {
+      const p = JSON.parse(trimmed.slice(start, end + 1));
+      if (p && typeof p === 'object' && !Array.isArray(p)) return p as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Fast pre-flight environment & authentication check for a local CLI harness.
+ * Fails immediately when the binary is missing or not authenticated.
+ */
+export async function preflightHarness(
+  harness: HarnessName,
+  opts: { locale?: ReportLocale; timeoutMs?: number } = {},
+): Promise<HarnessPreflightResult> {
+  const locale = opts.locale ?? 'zh';
+  const t0 = performance.now();
+  const checkedAt = new Date().toISOString();
+  const displayName = HARNESS_DISPLAY_NAMES[harness];
+  const binaryPath = resolveHarnessBinary(harness);
+
+  if (!binaryPath) {
+    const err = pickText(
+      locale,
+      `未在本机 PATH 中找到 ${displayName} (${harness}) 可执行文件，请先安装并完成登录认证。`,
+      `${displayName} (${harness}) CLI binary not found in PATH. Install it and sign in before running ModelCheck.`,
+    );
+    return {
+      harness,
+      displayName,
+      binaryPath: '',
+      authenticated: false,
+      authDetail: err,
+      checkedAt,
+      latencyMs: Math.round(performance.now() - t0),
+      error: err,
+    };
+  }
+
+  let version: string | undefined;
+  try {
+    const vRes = await execCommand(binaryPath, ['--version'], 5000);
+    const vText = stripAnsiAndSpinners(vRes.stdout || vRes.stderr).trim().split(/\r?\n/)[0];
+    if (vText && vText.length < 120 && !/^usage/i.test(vText)) {
+      version = vText;
+    }
+  } catch {
+    // non-fatal
+  }
+
+  const timeoutMs = opts.timeoutMs ?? 15_000;
+
+  if (harness === 'claude') {
+    const res = await execCommand(binaryPath, ['auth', 'status'], timeoutMs);
+    const parsed = extractJsonObject(res.stdout) ?? extractJsonObject(res.stderr);
+    const loggedIn = parsed?.loggedIn === true;
+    const authMethod = typeof parsed?.authMethod === 'string' ? parsed.authMethod : undefined;
+    const provider = typeof parsed?.apiProvider === 'string' ? parsed.apiProvider : undefined;
+    if (res.code === 0 && loggedIn) {
+      return {
+        harness,
+        displayName,
+        binaryPath,
+        version,
+        authenticated: true,
+        authMethod,
+        provider,
+        authDetail: pickText(
+          locale,
+          `已通过 ${authMethod || 'OAuth/Key'} 登录 (${provider || 'firstParty'})`,
+          `Authenticated via ${authMethod || 'OAuth/Key'} (${provider || 'firstParty'})`,
+        ),
+        checkedAt,
+        latencyMs: Math.round(performance.now() - t0),
+      };
+    }
+    const reason = res.timedOut
+      ? pickText(locale, '检查 claude auth status 超时', 'claude auth status timed out')
+      : stripAnsiAndSpinners(res.stderr || res.stdout).trim().slice(0, 240);
+    const err = pickText(
+      locale,
+      `Claude Code 尚未完成登录认证，环境检测已立即终止。请先执行 \`claude auth login\` 完成登录。${reason ? ` (${reason})` : ''}`,
+      `Claude Code is not authenticated. Pre-flight check failed immediately. Run \`claude auth login\` first.${reason ? ` (${reason})` : ''}`,
+    );
+    return {
+      harness,
+      displayName,
+      binaryPath,
+      version,
+      authenticated: false,
+      authMethod,
+      provider,
+      authDetail: err,
+      checkedAt,
+      latencyMs: Math.round(performance.now() - t0),
+      error: err,
+    };
+  }
+
+  if (harness === 'codex') {
+    const res = await execCommand(binaryPath, ['login', 'status'], timeoutMs);
+    const combined = stripAnsiAndSpinners(`${res.stdout}\n${res.stderr}`).trim();
+    const lines = combined
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !/^WARNING:/i.test(l));
+    const statusLine = lines[lines.length - 1] || combined.slice(0, 200);
+    const isLoggedIn =
+      res.code === 0 && /logged\s+in/i.test(combined) && !/not\s+logged\s+in/i.test(combined);
+
+    if (isLoggedIn) {
+      return {
+        harness,
+        displayName,
+        binaryPath,
+        version,
+        authenticated: true,
+        authMethod: /api\s*key/i.test(combined) ? 'api_key' : 'oauth_chatgpt',
+        provider: 'openai',
+        authDetail: statusLine,
+        checkedAt,
+        latencyMs: Math.round(performance.now() - t0),
+      };
+    }
+    const err = pickText(
+      locale,
+      `Codex CLI 尚未完成登录认证，环境检测已立即终止。请先执行 \`codex login\` 完成登录。${statusLine ? ` (${statusLine.slice(0, 200)})` : ''}`,
+      `Codex CLI is not authenticated. Pre-flight check failed immediately. Run \`codex login\` first.${statusLine ? ` (${statusLine.slice(0, 200)})` : ''}`,
+    );
+    return {
+      harness,
+      displayName,
+      binaryPath,
+      version,
+      authenticated: false,
+      authDetail: err,
+      checkedAt,
+      latencyMs: Math.round(performance.now() - t0),
+      error: err,
+    };
+  }
+
+  // harness === 'agy'
+  const res = await execCommand(binaryPath, ['usage', '--json'], Math.max(timeoutMs, 20_000));
+  const parsed = extractJsonObject(res.stdout);
+  const combinedErr = stripAnsiAndSpinners(`${res.stderr}\n${res.stdout}`).trim();
+  const statusOk =
+    res.code === 0 &&
+    parsed !== null &&
+    String(parsed.status ?? '').toUpperCase() === 'SUCCESS' &&
+    !/unauthenticated|not\s+logged\s+in|sign\s+in\s+required/i.test(String(parsed.response ?? ''));
+
+  if (statusOk) {
+    const cmdData = (parsed.command as Record<string, unknown> | undefined)?.data as Record<string, unknown> | undefined;
+    const groups = Array.isArray(cmdData?.groups) ? (cmdData.groups as Record<string, unknown>[]) : [];
+    const groupNames = groups.map((g) => String(g.name ?? '')).filter(Boolean);
+    return {
+      harness,
+      displayName,
+      binaryPath,
+      version,
+      authenticated: true,
+      authMethod: 'antigravity_account',
+      provider: 'antigravity',
+      authDetail: pickText(
+        locale,
+        `AGY 已登录且配额接口正常${groupNames.length ? ` (${groupNames.join(' / ')})` : ''}`,
+        `AGY authenticated & quota endpoint healthy${groupNames.length ? ` (${groupNames.join(' / ')})` : ''}`,
+      ),
+      checkedAt,
+      latencyMs: Math.round(performance.now() - t0),
+    };
+  }
+
+  const snippet = combinedErr.split(/\r?\n/).filter(Boolean).slice(-3).join(' | ').slice(0, 240);
+  const err = pickText(
+    locale,
+    `AGY CLI 尚未完成登录认证或启动失败，环境检测已立即终止。请先完成 Antigravity 登录认证。${snippet ? ` (${snippet})` : ''}`,
+    `AGY CLI is not authenticated or failed to initialize. Pre-flight check failed immediately. Sign in to Antigravity first.${snippet ? ` (${snippet})` : ''}`,
+  );
+  return {
+    harness,
+    displayName,
+    binaryPath,
+    version,
+    authenticated: false,
+    authDetail: err,
+    checkedAt,
+    latencyMs: Math.round(performance.now() - t0),
+    error: err,
+  };
+}
+
+export async function assertHarnessReady(
+  harness: HarnessName,
+  opts: { locale?: ReportLocale; timeoutMs?: number } = {},
+): Promise<HarnessPreflightResult> {
+  const preflight = await preflightHarness(harness, opts);
+  if (!preflight.authenticated) {
+    throw new HarnessPreflightError(preflight);
+  }
+  return preflight;
+}
+
+export async function detectInstalledHarnesses(locale: ReportLocale = 'zh'): Promise<
+  {
+    harness: HarnessName;
+    displayName: string;
+    installed: boolean;
+    binaryPath: string | null;
+  }[]
+> {
+  const list: HarnessName[] = ['claude', 'agy', 'codex'];
+  return list.map((h) => {
+    const bin = resolveHarnessBinary(h);
+    return {
+      harness: h,
+      displayName: locale === 'zh' ? HARNESS_DISPLAY_NAMES[h] : HARNESS_DISPLAY_NAMES[h],
+      installed: Boolean(bin),
+      binaryPath: bin,
+    };
+  });
+}
+
+function readLocalDefaultModel(harness: HarnessName): string | undefined {
+  const home = os.homedir();
+  try {
+    if (harness === 'codex') {
+      const cfgPath = path.join(home, '.codex', 'config.toml');
+      if (existsSync(cfgPath)) {
+        const text = readFileSync(cfgPath, 'utf8');
+        const m = /^\s*model\s*=\s*["']([^"']+)["']/m.exec(text);
+        if (m?.[1]) return m[1].trim();
+      }
+    } else if (harness === 'claude') {
+      const cfgPath = path.join(home, '.claude', 'settings.json');
+      if (existsSync(cfgPath)) {
+        const parsed = JSON.parse(readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
+        if (typeof parsed.model === 'string' && parsed.model.trim()) return parsed.model.trim();
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+  return undefined;
+}
+
+export async function discoverHarnessModels(
+  harness: HarnessName,
+  opts: {
+    locale?: ReportLocale;
+    matchExpectedBankCategory?: (id: string) => string | undefined;
+  } = {},
+): Promise<{ preflight: HarnessPreflightResult; discovery: ModelDiscoveryResult }> {
+  const preflight = await assertHarnessReady(harness, { locale: opts.locale });
+  const t0 = performance.now();
+  const rawModels: { id: string; displayName?: string }[] = [];
+
+  if (harness === 'agy') {
+    const res = await execCommand(preflight.binaryPath, ['models'], 25_000);
+    const cleaned = stripAnsiAndSpinners(res.stdout);
+    for (const rawLine of cleaned.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || /^fetching/i.test(line) || /^available/i.test(line)) continue;
+      const m = /^([a-zA-Z0-9._:/-]+)\s{2,}(.+)$/.exec(line) ?? /^([a-zA-Z0-9._:/-]+)$/.exec(line);
+      if (m?.[1] && !rawModels.some((x) => x.id === m[1])) {
+        rawModels.push({ id: m[1], displayName: m[2]?.trim() });
+      }
+    }
+  } else if (harness === 'claude') {
+    const configured = readLocalDefaultModel('claude');
+    if (configured) rawModels.push({ id: configured, displayName: `${configured} (configured default)` });
+    rawModels.push(
+      { id: 'default', displayName: 'Claude Code Default Active Model' },
+      { id: 'sonnet', displayName: 'Claude Sonnet (latest alias)' },
+      { id: 'opus', displayName: 'Claude Opus (latest alias)' },
+      { id: 'haiku', displayName: 'Claude Haiku (latest alias)' },
+    );
+  } else if (harness === 'codex') {
+    const configured = readLocalDefaultModel('codex');
+    if (configured) rawModels.push({ id: configured, displayName: `${configured} (configured default)` });
+    rawModels.push(
+      { id: 'default', displayName: 'Codex Default Active Model' },
+      { id: 'gpt-5.4', displayName: 'GPT-5.4' },
+      { id: 'o3', displayName: 'o3' },
+      { id: 'o4-mini', displayName: 'o4-mini' },
+    );
+  }
+
+  const seen = new Set<string>();
+  const families: Record<string, number> = {};
+  const models: DiscoveredModel[] = [];
+
+  for (const item of rawModels) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    const family =
+      item.id === 'default'
+        ? harness === 'claude'
+          ? 'claude'
+          : harness === 'codex'
+            ? 'gpt'
+            : 'other'
+        : inferModelFamily(item.id);
+    families[family] = (families[family] ?? 0) + 1;
+    const expectedBankCategory = opts.matchExpectedBankCategory?.(item.id);
+    models.push({
+      id: item.id,
+      displayName: item.displayName,
+      ownedBy: harness,
+      family,
+      inferredProtocols: ['harness'],
+      supportedEfforts: harness === 'claude' || harness === 'agy' ? ['low', 'medium', 'high'] : [],
+      effortSource: 'fallback',
+      inFingerprintBank: Boolean(expectedBankCategory),
+      expectedBankCategory,
+    });
+  }
+
+  const latencyMs = Math.round(performance.now() - t0);
+  const discovery: ModelDiscoveryResult = {
+    status: models.length > 0 ? 'pass' : 'warn',
+    endpointUrl: `harness://${harness}`,
+    authModeUsed: 'harness',
+    httpStatus: 200,
+    latencyMs,
+    models,
+    totalCount: models.length,
+    families,
+    paginationPages: 1,
+    headers: {},
+    surfaceChecks: [
+      {
+        surface: `${HARNESS_DISPLAY_NAMES[harness]} (local CLI)`,
+        url: `harness://${harness}`,
+        httpStatus: 200,
+        ok: true,
+        modelCount: models.length,
+        latencyMs,
+        detail: preflight.authDetail,
+      },
+    ],
+  };
+
+  return { preflight, discovery };
+}
+
+export interface HarnessPromptOptions {
+  harness: HarnessName;
+  binaryPath?: string;
+  model?: string;
+  prompt: string;
+  effort?: string;
+  jsonSchema?: Record<string, unknown>;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+  onTextDelta?: (accumulatedText: string, delta: string) => boolean | void;
+  usageGraceMs?: number;
+}
+
+function asObj(v: unknown): Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+}
+
+function asStr(v: unknown): string {
+  return typeof v === 'string' ? v : '';
+}
+
+function asInt(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined;
+}
+
+/**
+ * Executes a single prompt non-interactively through a local CLI harness (`claude`, `agy`, or `codex`)
+ * and streams its NDJSON output into a full `InstrumentedResponse` with TTFT/TPOT/usage/provenance telemetry.
+ */
+export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<InstrumentedResponse> {
+  const binaryPath = opts.binaryPath ?? resolveHarnessBinary(opts.harness);
+  const startedEpoch = Date.now();
+  const t0 = performance.now();
+  const promptEstimate = estimateTokens(opts.prompt);
+
+  if (!binaryPath) {
+    return buildErrorResponse(opts.harness, startedEpoch, t0, promptEstimate, `Harness binary "${opts.harness}" not found`, 'network');
+  }
+
+  let tmpSchemaDir: string | undefined;
+  const args: string[] = [];
+  let stdinPayload: string | undefined;
+  const explicitModel = opts.model && opts.model !== 'default' ? opts.model : undefined;
+
+  if (opts.harness === 'claude') {
+    args.push(
+      '-p',
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--include-partial-messages',
+      '--no-session-persistence',
+      '--tools',
+      '',
+    );
+    if (explicitModel) args.push('--model', explicitModel);
+    if (opts.effort && opts.effort !== 'default' && opts.effort !== 'none') {
+      args.push('--effort', opts.effort);
+    }
+    if (opts.jsonSchema) {
+      args.push('--json-schema', JSON.stringify(opts.jsonSchema));
+    }
+    stdinPayload = opts.prompt;
+  } else if (opts.harness === 'agy') {
+    args.push('-p', opts.prompt, '--output-format', 'stream-json', '--disable-slash-commands');
+    if (explicitModel) args.push('--model', explicitModel);
+    if (opts.effort && opts.effort !== 'default' && opts.effort !== 'none') {
+      args.push('--effort', opts.effort);
+    }
+    if (opts.jsonSchema) {
+      args.push('--json-schema', JSON.stringify(opts.jsonSchema));
+    }
+  } else {
+    // codex
+    args.push('exec', '--json', '--ephemeral', '--skip-git-repo-check', '-s', 'read-only');
+    if (explicitModel) args.push('-m', explicitModel);
+    if (opts.jsonSchema) {
+      tmpSchemaDir = mkdtempSync(path.join(os.tmpdir(), 'model-check-schema-'));
+      const schemaFile = path.join(tmpSchemaDir, 'schema.json');
+      writeFileSync(schemaFile, JSON.stringify(opts.jsonSchema), 'utf8');
+      args.push('--output-schema', schemaFile);
+    }
+    args.push('-');
+    stdinPayload = opts.prompt;
+  }
+
+  let ttfbMs = 0;
+  let firstVisibleAt: number | undefined;
+  let firstVisibleChunkChars = 0;
+  let lastVisibleAt: number | undefined;
+  let firstReasoningAt: number | undefined;
+  let chunkCount = 0;
+  let contentChunkCount = 0;
+  const itlDeltas: number[] = [];
+
+  let text = '';
+  let reasoningText = '';
+  let finishReason: string | undefined;
+  let streamCompleted = false;
+  let claudeReportedTtftMs: number | undefined;
+  const sseEventTypes: string[] = [];
+  const sseEvents: Record<string, unknown>[] = [];
+  const rawUsage: Record<string, unknown> = {};
+  const provenance: ProvenanceSignals = {
+    serverHeader: `harness:${opts.harness}`,
+    rateLimitHeaders: {},
+    signalPaths: [],
+  };
+
+  let error: string | undefined;
+  let errorCategory: InstrumentedResponse['errorCategory'];
+  let timedOut = false;
+  let aborted = false;
+  let earlyStopped = false;
+  let stderrText = '';
+
+  const recordVisibleDelta = (delta: string) => {
+    if (!delta) return;
+    const now = performance.now();
+    if (ttfbMs === 0) ttfbMs = now - t0;
+    if (firstVisibleAt === undefined) {
+      firstVisibleAt = now;
+      firstVisibleChunkChars = delta.length;
+    } else if (lastVisibleAt !== undefined) {
+      itlDeltas.push(Math.max(0, now - lastVisibleAt));
+    }
+    lastVisibleAt = now;
+    contentChunkCount += 1;
+    text += delta;
+  };
+
+  const recordReasoningDelta = (delta: string) => {
+    if (!delta) return;
+    const now = performance.now();
+    if (ttfbMs === 0) ttfbMs = now - t0;
+    if (firstReasoningAt === undefined) firstReasoningAt = now;
+    reasoningText += delta;
+  };
+
+  const mergeUsage = (u: Record<string, unknown>) => {
+    for (const [k, v] of Object.entries(u)) {
+      if (v !== null && v !== undefined) rawUsage[k] = v;
+    }
+  };
+
+  const timeoutMs = opts.timeoutMs ?? 120_000;
+
+  try {
+    await new Promise<void>((resolve) => {
+      const child = spawn(binaryPath, args, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: process.env,
+      });
+
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+
+      const terminateChild = () => {
+        try {
+          child.kill('SIGTERM');
+          killTimer = setTimeout(() => {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // already exited
+            }
+          }, 1200);
+        } catch {
+          // ignore
+        }
+      };
+
+      const onAbort = () => {
+        aborted = true;
+        terminateChild();
+      };
+      if (opts.signal) {
+        if (opts.signal.aborted) {
+          onAbort();
+        } else {
+          opts.signal.addEventListener('abort', onAbort, { once: true });
+        }
+      }
+
+      const timeoutTimer =
+        timeoutMs > 0
+          ? setTimeout(() => {
+              timedOut = true;
+              terminateChild();
+            }, timeoutMs)
+          : undefined;
+
+      const triggerEarlyStop = () => {
+        if (earlyStopped) return;
+        earlyStopped = true;
+        streamCompleted = true;
+        graceTimer = setTimeout(() => terminateChild(), opts.usageGraceMs ?? 1500);
+      };
+
+      let lineBuf = '';
+      const handleLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        if (ttfbMs === 0) ttfbMs = performance.now() - t0;
+        let obj: Record<string, unknown>;
+        try {
+          const parsed = JSON.parse(trimmed);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
+          obj = parsed as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        chunkCount += 1;
+        if (sseEvents.length < 40) sseEvents.push(obj);
+
+        if (opts.harness === 'claude') {
+          const t = asStr(obj.type);
+          const sub = asStr(obj.subtype);
+          if (sseEventTypes.length < 400) sseEventTypes.push(sub ? `${t}.${sub}` : t || 'event');
+
+          if (t === 'system' && sub === 'init') {
+            if (asStr(obj.model)) provenance.reportedModel = asStr(obj.model);
+            if (asStr(obj.session_id) && !provenance.responseId) provenance.responseId = asStr(obj.session_id);
+          } else if (t === 'stream_event') {
+            const ev = asObj(obj.event);
+            const evType = asStr(ev.type);
+            if (evType === 'message_start') {
+              const msg = asObj(ev.message);
+              if (asStr(msg.model)) provenance.reportedModel = asStr(msg.model);
+              if (asStr(msg.id)) provenance.responseId = asStr(msg.id);
+              if (msg.usage) mergeUsage(asObj(msg.usage));
+            } else if (evType === 'content_block_delta') {
+              const delta = asObj(ev.delta);
+              if (delta.type === 'text_delta') {
+                const part = asStr(delta.text);
+                if (part) {
+                  recordVisibleDelta(part);
+                  if (!earlyStopped && opts.onTextDelta?.(text, part) === true) triggerEarlyStop();
+                }
+              } else if (delta.type === 'thinking_delta') {
+                recordReasoningDelta(asStr(delta.thinking));
+              }
+            } else if (evType === 'message_delta') {
+              const delta = asObj(ev.delta);
+              if (asStr(delta.stop_reason)) finishReason = asStr(delta.stop_reason);
+              if (ev.usage) mergeUsage(asObj(ev.usage));
+            }
+          } else if (t === 'assistant') {
+            const msg = asObj(obj.message);
+            if (asStr(msg.model)) provenance.reportedModel = asStr(msg.model);
+            if (asStr(msg.id)) provenance.responseId = asStr(msg.id);
+            if (msg.usage) mergeUsage(asObj(msg.usage));
+          } else if (t === 'result') {
+            if (obj.is_error === true) {
+              error = asStr(obj.result) || 'Claude Code returned error result';
+              errorCategory = /429|rate.?limit/i.test(error) ? 'http_429' : 'http_4xx';
+            } else {
+              streamCompleted = true;
+              if (!text && asStr(obj.result)) {
+                recordVisibleDelta(asStr(obj.result));
+              }
+            }
+            if (asStr(obj.stop_reason)) finishReason = asStr(obj.stop_reason);
+            if (typeof obj.ttft_stream_ms === 'number' && obj.ttft_stream_ms > 0) {
+              claudeReportedTtftMs = obj.ttft_stream_ms;
+            } else if (typeof obj.ttft_ms === 'number' && obj.ttft_ms > 0) {
+              claudeReportedTtftMs = obj.ttft_ms;
+            }
+            if (obj.usage) mergeUsage(asObj(obj.usage));
+            const mu = asObj(obj.model_usage_since_last_result ?? obj.modelUsage);
+            const firstKey = Object.keys(mu)[0];
+            if (firstKey) {
+              const entry = asObj(mu[firstKey]);
+              provenance.reportedModel = asStr(entry.canonicalModel) || firstKey;
+              if (asStr(entry.provider)) provenance.systemFingerprint = asStr(entry.provider);
+            }
+          }
+        } else if (opts.harness === 'agy') {
+          const evName = asStr(obj.event);
+          if (sseEventTypes.length < 400) sseEventTypes.push(evName || 'event');
+          if (asStr(obj.conversation_id) && !provenance.responseId) {
+            provenance.responseId = asStr(obj.conversation_id);
+          }
+
+          if (evName === 'init') {
+            const init = asObj(obj.init);
+            if (asStr(init.model)) provenance.reportedModel = asStr(init.model);
+          } else if (evName === 'step_update') {
+            const su = asObj(obj.step_update);
+            const stype = asStr(su.step_type);
+            if (stype === 'agent_response' && typeof su.text_delta === 'string') {
+              recordVisibleDelta(su.text_delta);
+              if (!earlyStopped && opts.onTextDelta?.(text, su.text_delta) === true) triggerEarlyStop();
+            } else if ((stype === 'thinking' || stype === 'thought') && typeof su.text_delta === 'string') {
+              recordReasoningDelta(su.text_delta);
+            }
+            if (su.usage) mergeUsage(asObj(su.usage));
+          } else if (evName === 'result') {
+            const r = asObj(obj.result);
+            const st = asStr(r.status).toUpperCase();
+            if (st && st !== 'SUCCESS') {
+              error = asStr(r.error) || asStr(r.response) || `AGY returned status ${st}`;
+              errorCategory = /429|quota|rate/i.test(error) ? 'http_429' : 'http_4xx';
+            } else {
+              streamCompleted = true;
+              finishReason = 'stop';
+              if (!text && asStr(r.response)) recordVisibleDelta(asStr(r.response));
+            }
+            if (r.usage) mergeUsage(asObj(r.usage));
+          }
+        } else {
+          // codex exec --json
+          const t = asStr(obj.type);
+          if (sseEventTypes.length < 400) sseEventTypes.push(t || 'event');
+          if (t === 'thread.started' && asStr(obj.thread_id)) {
+            provenance.responseId = asStr(obj.thread_id);
+          } else if (t === 'item.delta' || t === 'item.updated' || t === 'item.completed') {
+            const item = asObj(obj.item);
+            const itype = asStr(item.type);
+            const deltaStr = asStr(obj.delta) || asStr(item.text);
+            if (itype === 'agent_message' && deltaStr) {
+              if (t === 'item.completed' && text && deltaStr.startsWith(text)) {
+                const rem = deltaStr.slice(text.length);
+                if (rem) recordVisibleDelta(rem);
+              } else if (t !== 'item.completed' || !text) {
+                recordVisibleDelta(deltaStr);
+              }
+              if (!earlyStopped && opts.onTextDelta?.(text, deltaStr) === true) triggerEarlyStop();
+            } else if (itype === 'reasoning' && deltaStr) {
+              recordReasoningDelta(deltaStr);
+            }
+          } else if (t === 'turn.completed') {
+            streamCompleted = true;
+            finishReason = 'stop';
+            if (obj.usage) mergeUsage(asObj(obj.usage));
+          } else if (t === 'turn.failed' || t === 'error') {
+            const eObj = asObj(obj.error);
+            error = asStr(eObj.message) || asStr(obj.message) || 'Codex execution failed';
+            errorCategory = /429|rate.?limit/i.test(error) ? 'http_429' : 'http_4xx';
+          }
+        }
+      };
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        lineBuf += chunk.toString('utf8');
+        let idx: number;
+        while ((idx = lineBuf.indexOf('\n')) >= 0) {
+          const line = lineBuf.slice(0, idx);
+          lineBuf = lineBuf.slice(idx + 1);
+          handleLine(line);
+        }
+      });
+
+      child.stderr?.on('data', (chunk: Buffer) => {
+        if (stderrText.length < 4000) stderrText += chunk.toString('utf8');
+      });
+
+      child.on('error', (err) => {
+        error = `Harness process error: ${err.message}`;
+        errorCategory = 'network';
+      });
+
+      child.on('close', (code) => {
+        if (timeoutTimer) clearTimeout(timeoutTimer);
+        if (graceTimer) clearTimeout(graceTimer);
+        if (killTimer) clearTimeout(killTimer);
+        if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
+
+        if (lineBuf.trim()) handleLine(lineBuf);
+
+        if (aborted) {
+          error = 'Request aborted';
+          errorCategory = 'aborted';
+        } else if (timedOut) {
+          error = `Harness timed out after ${Math.round(timeoutMs / 1000)}s`;
+          errorCategory = 'timeout';
+        } else if (!earlyStopped && code !== 0 && !error) {
+          const cleanErr = stripAnsiAndSpinners(stderrText).trim().slice(0, 320);
+          error = `Harness exited with code ${code}${cleanErr ? `: ${cleanErr}` : ''}`;
+          errorCategory = /429|rate.?limit|quota/i.test(error)
+            ? 'http_429'
+            : /unauth|login|auth/i.test(error)
+              ? 'http_4xx'
+              : 'http_5xx';
+        }
+        resolve();
+      });
+
+      if (stdinPayload !== undefined) {
+        child.stdin?.write(stdinPayload);
+      }
+      child.stdin?.end();
+    });
+  } finally {
+    if (tmpSchemaDir) {
+      try {
+        rmSync(tmpSchemaDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+  }
+
+  const totalMs = round2(performance.now() - t0);
+  const outputEstimate = estimateTokens(text);
+  const usage = normalizeHarnessUsage(rawUsage, opts.harness, promptEstimate, outputEstimate);
+
+  const ttftMs =
+    firstVisibleAt !== undefined
+      ? round2(firstVisibleAt - t0)
+      : claudeReportedTtftMs !== undefined
+        ? round2(claudeReportedTtftMs)
+        : undefined;
+  const firstReasoningMs = firstReasoningAt !== undefined ? round2(firstReasoningAt - t0) : undefined;
+  const firstAnyTokenMs =
+    firstVisibleAt !== undefined && firstReasoningAt !== undefined
+      ? round2(Math.min(firstVisibleAt, firstReasoningAt) - t0)
+      : ttftMs ?? firstReasoningMs;
+  const decodeWindowMs =
+    firstVisibleAt !== undefined && lastVisibleAt !== undefined && lastVisibleAt >= firstVisibleAt
+      ? round2(lastVisibleAt - firstVisibleAt)
+      : undefined;
+
+  let tpotMs: number | undefined;
+  let tokensPerSecond: number | undefined;
+  let totalTokensPerSecond: number | undefined;
+  let tpotBasis: TimingMetrics['tpotBasis'];
+
+  if (firstVisibleAt !== undefined && lastVisibleAt !== undefined) {
+    const windowMs = lastVisibleAt - firstVisibleAt;
+    const totalEstTokens = Math.max(1, outputEstimate);
+    const firstChunkEst = estimateTokens(text.slice(0, firstVisibleChunkChars));
+    const windowShare = Math.max(0.1, (totalEstTokens - firstChunkEst) / totalEstTokens);
+    const decodeTokens =
+      usage.reportedUsagePresent && usage.visibleOutputTokens > 0
+        ? Math.max(1, usage.visibleOutputTokens * windowShare)
+        : totalEstTokens * windowShare;
+    if (decodeTokens >= 4 && windowMs >= 50) {
+      tpotMs = round2(windowMs / decodeTokens);
+      tokensPerSecond = round2((decodeTokens * 1000) / windowMs);
+      tpotBasis = usage.reportedUsagePresent ? 'reported_usage' : 'estimated_tokens';
+    }
+    if (usage.reportedUsagePresent && usage.outputTokens > 0 && firstAnyTokenMs !== undefined) {
+      const genWindow = Math.max(50, totalMs - firstAnyTokenMs);
+      totalTokensPerSecond = round2((usage.outputTokens * 1000) / genWindow);
+    }
+  } else if (usage.reportedUsagePresent && usage.outputTokens > 1 && totalMs > 0) {
+    tpotBasis = 'non_stream';
+    totalTokensPerSecond = round2((usage.outputTokens * 1000) / totalMs);
+  }
+
+  const timing: TimingMetrics = {
+    startedAt: new Date(startedEpoch).toISOString(),
+    totalMs,
+    ttfbMs: round2(ttfbMs || totalMs),
+    ttftMs,
+    firstReasoningMs,
+    firstAnyTokenMs,
+    decodeWindowMs,
+    tpotMs,
+    tokensPerSecond,
+    totalTokensPerSecond,
+    tpotBasis,
+    chunkCount,
+    contentChunkCount,
+    itlDistribution: itlDeltas.length > 0 ? computeDistribution(itlDeltas) : undefined,
+    maxChunkStallMs: itlDeltas.length > 0 ? round2(Math.max(...itlDeltas)) : undefined,
+    proxyBufferingDetected: false,
+  };
+
+  const ok = !error && (streamCompleted || text.trim().length > 0);
+  const httpStatus = ok ? 200 : errorCategory === 'http_429' ? 429 : errorCategory === 'timeout' ? 408 : 500;
+
+  const evidence: RequestEvidence = {
+    method: 'CLI',
+    url: `harness://${opts.harness}${explicitModel ? `/${explicitModel}` : ''}`,
+    headers: { harness: opts.harness },
+    bodyPreview: opts.prompt.length > 1200 ? `${opts.prompt.slice(0, 1200)}... [truncated]` : opts.prompt,
+    httpStatus,
+    responseHeaders: { 'x-harness': opts.harness },
+    responseBodyPreview: text.length > 1500 ? `${text.slice(0, 1500)}... [truncated]` : text,
+    sseEventTypes: sseEventTypes.slice(0, 30),
+    finishReason,
+    latencyMs: totalMs,
+    ttftMs,
+    usage,
+    provenance,
+  };
+
+  return {
+    ok,
+    httpStatus,
+    contentType: 'application/x-ndjson',
+    isStream: true,
+    streamCompleted: streamCompleted || ok,
+    hasDoneSentinel: streamCompleted,
+    rawText: text,
+    json: null,
+    text,
+    reasoningText,
+    toolCalls: [],
+    finishReason,
+    sseEventTypes,
+    sseEvents,
+    usage,
+    timing,
+    provenance,
+    responseHeaders: { 'x-harness': opts.harness },
+    evidence,
+    error,
+    errorCategory,
+  };
+}
+
+function normalizeHarnessUsage(
+  raw: Record<string, unknown>,
+  harness: HarnessName,
+  promptEstimate: number,
+  outputEstimate: number,
+): NormalizedUsage {
+  const base = emptyUsage();
+  base.estimatedInputTokens = promptEstimate;
+  base.estimatedOutputTokens = outputEstimate;
+  if (Object.keys(raw).length === 0) return base;
+  base.rawUsage = raw;
+
+  if (harness === 'claude') {
+    const uncached = asInt(raw.input_tokens);
+    const cacheRead = asInt(raw.cache_read_input_tokens) ?? 0;
+    const cacheWrite = asInt(raw.cache_creation_input_tokens) ?? 0;
+    const out = asInt(raw.output_tokens);
+    const details = asObj(raw.output_tokens_details);
+    const thinking = asInt(details.thinking_tokens) ?? 0;
+    if (uncached !== undefined || out !== undefined) {
+      base.reportedUsagePresent = true;
+      base.uncachedInputTokens = uncached ?? 0;
+      base.cacheReadTokens = cacheRead;
+      base.cacheWriteTokens = cacheWrite;
+      base.inputTokens = base.uncachedInputTokens + cacheRead + cacheWrite;
+      base.outputTokens = out ?? 0;
+      base.reasoningTokens = thinking;
+      base.visibleOutputTokens = Math.max(0, base.outputTokens - thinking);
+      base.totalTokens = base.inputTokens + base.outputTokens;
+      base.totalArithmeticMatches = true;
+    }
+  } else if (harness === 'agy') {
+    const inp = asInt(raw.input_tokens);
+    const out = asInt(raw.output_tokens);
+    const thinking = asInt(raw.thinking_tokens) ?? 0;
+    const cacheRead = asInt(raw.cache_read_tokens) ?? 0;
+    const total = asInt(raw.total_tokens);
+    if (inp !== undefined || out !== undefined || total !== undefined) {
+      base.reportedUsagePresent = true;
+      base.inputTokens = inp ?? 0;
+      base.cacheReadTokens = cacheRead;
+      base.uncachedInputTokens = Math.max(0, base.inputTokens - cacheRead);
+      base.visibleOutputTokens = out ?? 0;
+      base.reasoningTokens = thinking;
+      base.outputTokens = (out ?? 0) + thinking;
+      base.totalTokens = total ?? base.inputTokens + base.outputTokens;
+      base.totalArithmeticMatches = total !== undefined ? Math.abs(total - (base.inputTokens + base.outputTokens)) <= 2 : true;
+    }
+  } else {
+    // codex
+    const inp = asInt(raw.input_tokens);
+    const cacheRead = asInt(raw.cached_input_tokens) ?? 0;
+    const cacheWrite = asInt(raw.cache_write_input_tokens) ?? 0;
+    const out = asInt(raw.output_tokens);
+    const reasoning = asInt(raw.reasoning_output_tokens) ?? 0;
+    if (inp !== undefined || out !== undefined) {
+      base.reportedUsagePresent = true;
+      base.inputTokens = inp ?? 0;
+      base.cacheReadTokens = cacheRead;
+      base.cacheWriteTokens = cacheWrite;
+      base.uncachedInputTokens = Math.max(0, base.inputTokens - cacheRead);
+      base.outputTokens = out ?? 0;
+      base.reasoningTokens = reasoning;
+      base.visibleOutputTokens = Math.max(0, base.outputTokens - reasoning);
+      base.totalTokens = base.inputTokens + base.outputTokens;
+      base.totalArithmeticMatches = true;
+    }
+  }
+
+  if (base.reportedUsagePresent && promptEstimate >= 20 && base.inputTokens > 0) {
+    base.inputTokenRatio = round2(base.inputTokens / promptEstimate);
+  }
+  if (base.reportedUsagePresent && outputEstimate >= 10 && base.visibleOutputTokens > 0) {
+    base.outputTokenRatio = round2(base.visibleOutputTokens / outputEstimate);
+  }
+  return base;
+}
+
+function buildErrorResponse(
+  harness: HarnessName,
+  startedEpoch: number,
+  t0: number,
+  promptEstimate: number,
+  error: string,
+  errorCategory: InstrumentedResponse['errorCategory'],
+): InstrumentedResponse {
+  const totalMs = round2(performance.now() - t0);
+  const usage = emptyUsage();
+  usage.estimatedInputTokens = promptEstimate;
+  return {
+    ok: false,
+    httpStatus: 0,
+    contentType: 'application/x-ndjson',
+    isStream: false,
+    streamCompleted: false,
+    hasDoneSentinel: false,
+    rawText: '',
+    json: null,
+    text: '',
+    reasoningText: '',
+    toolCalls: [],
+    sseEventTypes: [],
+    sseEvents: [],
+    usage,
+    timing: {
+      startedAt: new Date(startedEpoch).toISOString(),
+      totalMs,
+      ttfbMs: totalMs,
+      chunkCount: 0,
+      contentChunkCount: 0,
+      proxyBufferingDetected: false,
+    },
+    provenance: { serverHeader: `harness:${harness}`, rateLimitHeaders: {}, signalPaths: [] },
+    responseHeaders: {},
+    evidence: {
+      method: 'CLI',
+      url: `harness://${harness}`,
+      headers: { harness },
+      httpStatus: 0,
+      responseHeaders: {},
+      latencyMs: totalMs,
+      usage,
+    },
+    error,
+    errorCategory,
+  };
+}

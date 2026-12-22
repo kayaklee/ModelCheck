@@ -4,6 +4,7 @@ import {
   Clock,
   Coins,
   Download,
+  FileText,
   Fingerprint,
   Gauge,
   Layers,
@@ -19,6 +20,7 @@ import {
   apiDeleteHistory,
   apiDiscoverModels,
   apiGetAudit,
+  apiListHarnesses,
   apiListHistory,
   apiStartAudit,
   exportUrl,
@@ -30,9 +32,13 @@ import type {
   AuditProgressEvent,
   AuditReport,
   DiscoveredModel,
+  HarnessInstallStatus,
+  HarnessName,
+  HarnessPreflightResult,
   HealthInfo,
   HistorySummaryRow,
   ModelDiscoveryResult,
+  ReportLocale,
 } from './types';
 import { ConfigPanel } from './components/ConfigPanel';
 import { ProtocolMatrixTab } from './components/ProtocolMatrixTab';
@@ -50,6 +56,11 @@ type TabKey = 'authenticity' | 'protocol' | 'stability' | 'boundary' | 'performa
 export function App() {
   const [dark, setDark] = useState(true);
   const [health, setHealth] = useState<HealthInfo | null>(null);
+  const [targetMode, setTargetMode] = useState<'api' | 'harness'>('api');
+  const [harness, setHarness] = useState<HarnessName>('claude');
+  const [installedHarnesses, setInstalledHarnesses] = useState<HarnessInstallStatus[]>([]);
+  const [harnessPreflight, setHarnessPreflight] = useState<HarnessPreflightResult | undefined>();
+  const [reportLocale, setReportLocale] = useState<'auto' | ReportLocale>('auto');
   const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModel[]>([]);
@@ -80,6 +91,7 @@ export function App() {
 
   useEffect(() => {
     fetchHealth().then(setHealth).catch(() => {});
+    apiListHarnesses().then(setInstalledHarnesses).catch(() => {});
     refreshHistory();
     return () => unsubscribeRef.current?.();
   }, []);
@@ -88,12 +100,28 @@ export function App() {
     setDiscovering(true);
     setDiscoverError(undefined);
     try {
-      const res = await apiDiscoverModels(baseUrl.trim(), apiKey.trim());
+      const res =
+        targetMode === 'harness'
+          ? await apiDiscoverModels({ harness, locale: reportLocale })
+          : await apiDiscoverModels({ baseUrl: baseUrl.trim(), apiKey: apiKey.trim(), locale: reportLocale });
+      if (res.preflight) setHarnessPreflight(res.preflight);
       setLiveDiscovery(res);
       setDiscoveredModels(res.models);
       if (res.models.length === 0 && res.error) setDiscoverError(res.error);
     } catch (err) {
       setDiscoverError(err instanceof Error ? err.message : String(err));
+      if (targetMode === 'harness') {
+        setHarnessPreflight({
+          harness,
+          displayName: harness,
+          binaryPath: '',
+          authenticated: false,
+          authDetail: err instanceof Error ? err.message : String(err),
+          checkedAt: new Date().toISOString(),
+          latencyMs: 0,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
     } finally {
       setDiscovering(false);
     }
@@ -147,7 +175,14 @@ export function App() {
       const full = await apiGetAudit(id);
       setReport(full);
       setActiveModelIndex(0);
-      setBaseUrl(full.baseUrl);
+      if (full.targetMode === 'harness' && full.harness) {
+        setTargetMode('harness');
+        setHarness(full.harness);
+        if (full.harnessPreflight) setHarnessPreflight(full.harnessPreflight);
+      } else {
+        setTargetMode('api');
+        setBaseUrl(full.baseUrl);
+      }
       setConfigCollapsed(true);
     } catch (err) {
       setRunError(err instanceof Error ? err.message : String(err));
@@ -211,6 +246,20 @@ export function App() {
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
         <ConfigPanel
+          targetMode={targetMode}
+          onTargetModeChange={(m) => {
+            setTargetMode(m);
+            setDiscoverError(undefined);
+          }}
+          harness={harness}
+          onHarnessChange={(h) => {
+            setHarness(h);
+            setDiscoverError(undefined);
+          }}
+          installedHarnesses={installedHarnesses}
+          harnessPreflight={harnessPreflight}
+          reportLocale={reportLocale}
+          onReportLocaleChange={setReportLocale}
           baseUrl={baseUrl}
           apiKey={apiKey}
           onBaseUrlChange={setBaseUrl}
@@ -294,7 +343,7 @@ export function App() {
                 ))}
               </div>
 
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
                 <a
                   href={exportUrl(report.id, 'json')}
                   className="h-8 px-2.5 rounded-lg mc-surface hover:border-slate-600 inline-flex items-center gap-1.5 text-slate-300"
@@ -308,10 +357,16 @@ export function App() {
                   <Download className="w-3.5 h-3.5" /> Markdown
                 </a>
                 <a
-                  href={exportUrl(report.id, 'html')}
+                  href={exportUrl(report.id, 'html', reportLocale)}
                   className="h-8 px-2.5 rounded-lg mc-surface hover:border-slate-600 inline-flex items-center gap-1.5 text-slate-300"
                 >
                   <Download className="w-3.5 h-3.5" /> HTML 报告
+                </a>
+                <a
+                  href={exportUrl(report.id, 'pdf', reportLocale)}
+                  className="h-8 px-2.5 rounded-lg border border-blue-500/40 bg-blue-500/15 hover:bg-blue-500/25 inline-flex items-center gap-1.5 text-blue-200 font-medium"
+                >
+                  <FileText className="w-3.5 h-3.5" /> A4 PDF
                 </a>
               </div>
             </div>
@@ -443,12 +498,22 @@ export function App() {
                 running={Boolean(runningId)}
                 onAuditSingleModel={(modelId) => {
                   setSelectedModels([modelId]);
-                  handleStartAudit({
-                    baseUrl: baseUrl.trim() || report.baseUrl,
-                    apiKey: apiKey.trim(),
-                    models: [modelId],
-                    preset: 'standard',
-                  });
+                  handleStartAudit(
+                    targetMode === 'harness'
+                      ? {
+                          harness,
+                          locale: reportLocale === 'auto' ? undefined : reportLocale,
+                          models: [modelId],
+                          preset: 'standard',
+                        }
+                      : {
+                          baseUrl: baseUrl.trim() || report.baseUrl,
+                          apiKey: apiKey.trim(),
+                          locale: reportLocale === 'auto' ? undefined : reportLocale,
+                          models: [modelId],
+                          preset: 'standard',
+                        },
+                  );
                 }}
               />
             )}
@@ -464,12 +529,22 @@ export function App() {
               running={false}
               onAuditSingleModel={(modelId) => {
                 setSelectedModels([modelId]);
-                handleStartAudit({
-                  baseUrl: baseUrl.trim(),
-                  apiKey: apiKey.trim(),
-                  models: [modelId],
-                  preset: 'standard',
-                });
+                handleStartAudit(
+                  targetMode === 'harness'
+                    ? {
+                        harness,
+                        locale: reportLocale === 'auto' ? undefined : reportLocale,
+                        models: [modelId],
+                        preset: 'standard',
+                      }
+                    : {
+                        baseUrl: baseUrl.trim(),
+                        apiKey: apiKey.trim(),
+                        locale: reportLocale === 'auto' ? undefined : reportLocale,
+                        models: [modelId],
+                        preset: 'standard',
+                      },
+                );
               }}
             />
           </div>

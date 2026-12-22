@@ -21,6 +21,7 @@ const SURFACE_LABELS: Record<ProtocolSurface, string> = {
   openai_responses: 'OpenAI Responses API (/v1/responses)',
   anthropic_messages: 'Anthropic Messages API (/v1/messages)',
   gemini_native: 'Google Gemini Native (/v1beta/models/*:generateContent)',
+  harness: 'Local Agent Harness CLI',
 };
 
 export function summarizeSurface(surface: ProtocolSurface, supported: boolean, probes: ProtocolProbeResult[]): ProtocolSurfaceSummary {
@@ -244,6 +245,7 @@ export async function runModelProtocolSuites(
     openai_responses: 'responses',
     anthropic_messages: 'anthropic',
     gemini_native: 'gemini',
+    harness: 'harness',
   };
 
   let bestFormatForModel: ApiFormat | undefined;

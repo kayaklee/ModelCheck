@@ -3,12 +3,20 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
-import type { AuditConfig, AuditProgressEvent, AuditReport } from '../core/types.js';
+import type { AuditConfig, AuditProgressEvent, AuditReport, HarnessName, ReportLocale } from '../core/types.js';
 import { discoverModels } from '../core/model-discovery.js';
 import { runFullAudit } from '../core/auditor.js';
 import { loadDubiasBankMeta } from '../core/fingerprint/dubias-core.js';
 import { loadTokenizerBank } from '../core/fingerprint/tokenizer-probe.js';
 import { matchExpectedBankModel } from '../core/fingerprint/expected-model.js';
+import {
+  detectInstalledHarnesses,
+  discoverHarnessModels,
+  normalizeHarnessName,
+  preflightHarness,
+} from '../core/harness/runner.js';
+import { detectSystemLocale } from '../core/locale.js';
+import { renderA4PdfBuffer } from '../core/pdf-reporter.js';
 import { formatHtmlReport, formatMarkdownReport } from '../core/reporters.js';
 import { AuditStorage } from '../core/storage.js';
 
@@ -97,7 +105,7 @@ export async function startWebServer(opts: WebServerOptions = {}) {
         const tokBank = loadTokenizerBank();
         sendJson(res, 200, {
           status: 'ok',
-          version: '1.0.0',
+          version: '1.1.0',
           bank: {
             dubiasModels: dubiasMeta.models.length,
             dubiasBuiltAt: dubiasMeta.built_at,
@@ -125,22 +133,56 @@ export async function startWebServer(opts: WebServerOptions = {}) {
         return;
       }
 
-      // Discover models
-      if (method === 'POST' && pathname === '/api/discover') {
-        const body = await readJsonBody<{ baseUrl?: string; apiKey?: string }>(req);
-        if (!body.baseUrl || !body.apiKey) {
-          sendJson(res, 400, { error: 'baseUrl and apiKey are required.' });
+      // Local CLI harnesses installed status
+      if (method === 'GET' && pathname === '/api/harnesses') {
+        const items = await detectInstalledHarnesses(detectSystemLocale());
+        sendJson(res, 200, { items });
+        return;
+      }
+
+      // Pre-flight check for a local CLI harness
+      if (method === 'POST' && pathname === '/api/harnesses/preflight') {
+        const body = await readJsonBody<{ harness?: string; locale?: ReportLocale | 'auto' }>(req);
+        const h = normalizeHarnessName(body.harness);
+        if (!h) {
+          sendJson(res, 400, { error: 'harness (claude | agy | codex) is required.' });
           return;
         }
+        const preflight = await preflightHarness(h, { locale: detectSystemLocale(body.locale) });
+        sendJson(res, preflight.authenticated ? 200 : 401, preflight);
+        return;
+      }
+
+      // Discover models (HTTP API or Local Harness)
+      if (method === 'POST' && pathname === '/api/discover') {
+        const body = await readJsonBody<{ baseUrl?: string; apiKey?: string; harness?: string; locale?: ReportLocale | 'auto' }>(req);
         const dubiasMeta = loadDubiasBankMeta();
+        const matcher = (id: string) =>
+          matchExpectedBankModel(
+            id,
+            dubiasMeta.models.map((m) => ({ id: m.id, displayName: m.display_name })),
+          );
+        const h = normalizeHarnessName(body.harness);
+        if (h) {
+          try {
+            const { discovery, preflight } = await discoverHarnessModels(h, {
+              locale: detectSystemLocale(body.locale),
+              matchExpectedBankCategory: matcher,
+            });
+            sendJson(res, 200, { ...discovery, preflight });
+          } catch (err) {
+            sendJson(res, 401, { error: err instanceof Error ? err.message : String(err) });
+          }
+          return;
+        }
+        if (!body.baseUrl || !body.apiKey) {
+          sendJson(res, 400, { error: 'baseUrl and apiKey (or harness) are required.' });
+          return;
+        }
         const discovery = await discoverModels({
           baseUrl: body.baseUrl,
           apiKey: body.apiKey,
-          matchExpectedBankCategory: (id) =>
-            matchExpectedBankModel(
-              id,
-              dubiasMeta.models.map((m) => ({ id: m.id, displayName: m.display_name })),
-            ),
+          matchExpectedBankCategory: matcher,
         });
         sendJson(res, 200, discovery);
         return;
@@ -149,10 +191,12 @@ export async function startWebServer(opts: WebServerOptions = {}) {
       // Start audit job
       if (method === 'POST' && pathname === '/api/audits') {
         const config = await readJsonBody<AuditConfig>(req);
-        if (!config.baseUrl || !config.apiKey) {
-          sendJson(res, 400, { error: 'baseUrl and apiKey are required.' });
+        const h: HarnessName | undefined = normalizeHarnessName(config.harness);
+        if (!h && (!config.baseUrl || !config.apiKey)) {
+          sendJson(res, 400, { error: 'baseUrl and apiKey (or harness) are required.' });
           return;
         }
+        if (h) config.harness = h;
         const runId = `audit-${randomUUID().slice(0, 12)}`;
         const controller = new AbortController();
         const job: ActiveJob = {
@@ -283,10 +327,27 @@ export async function startWebServer(opts: WebServerOptions = {}) {
         }
         if (fmt === 'html') {
           const inline = url.searchParams.get('inline') === '1';
+          const langParam = url.searchParams.get('lang') ?? undefined;
+          const locale = detectSystemLocale(langParam ?? report.locale);
           const headers: Record<string, string> = { 'Content-Type': 'text/html; charset=utf-8' };
           if (!inline) headers['Content-Disposition'] = `attachment; filename="${id}.html"`;
           res.writeHead(200, headers);
-          res.end(formatHtmlReport(report));
+          res.end(formatHtmlReport(report, { locale }));
+          return;
+        }
+        if (fmt === 'pdf') {
+          const langParam = url.searchParams.get('lang') ?? undefined;
+          const locale = detectSystemLocale(langParam ?? report.locale);
+          const pdf = await renderA4PdfBuffer(report, { locale });
+          if (!pdf.ok || !pdf.buffer) {
+            sendJson(res, 503, { error: pdf.error ?? 'PDF generation unavailable' });
+            return;
+          }
+          res.writeHead(200, {
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `attachment; filename="${id}.pdf"`,
+          });
+          res.end(pdf.buffer);
           return;
         }
         res.writeHead(200, {
