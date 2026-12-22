@@ -485,6 +485,8 @@ describe('End-to-end mock gateway audit, proxy buffering detection, storage, and
     expect(m.authenticity?.antiDegradation?.overallScore).toBe(100);
     expect(m.authenticity?.antiDegradation?.presetUsed).toBe('quick');
     expect(m.authenticity?.antiDegradation?.capabilityTier).toBe('frontier');
+    expect(m.authenticity?.antiDegradation?.benchmarkComparison?.closestAnchors[0]?.model).toBe('gpt-6.3-astra');
+    expect(m.authenticity?.antiDegradation?.benchmarkComparison?.anchors.length).toBeGreaterThanOrEqual(7);
     expect(m.authenticity?.antiDegradation?.pillarScores?.length).toBeGreaterThanOrEqual(4);
     expect(m.authenticity?.antiDegradation?.sessionCount).toBe(2);
     expect(m.authenticity?.antiDegradation?.totalCount).toBe(12); // 6 Fast-6 groups x 2 sessions
@@ -550,6 +552,12 @@ describe('End-to-end mock gateway audit, proxy buffering detection, storage, and
     expect(term).not.toContain(MOCK_API_KEY);
     expect(md).not.toContain(MOCK_API_KEY);
     expect(html).not.toContain(MOCK_API_KEY);
+    expect(term).toContain('经验模型对标');
+    expect(term).toContain('gpt-6.3-astra');
+    expect(md).toContain('经验参考模型对标');
+    expect(md).toContain('claude-opus-5.5');
+    expect(html).toContain('deg-hero');
+    expect(html).toContain('gpt-6.3-astra');
     expect(html).toContain('claude-sonnet-5');
     expect(html).toContain('mc-report-data');
     expect(html).toContain('model-summary-section');

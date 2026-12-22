@@ -72,6 +72,8 @@ export interface ModelIssueDigest {
     presetUsed?: string;
     suiteName?: string;
     capabilityTier?: string;
+    benchmarkPosition?: string;
+    closestReferenceModels?: { model: string; score: number; tier: string }[];
     pillarScores?: { pillar: string; label: string; score: number; weight: number }[];
     sessionCount: number;
     degradedSessionCount: number;
@@ -223,6 +225,12 @@ export function extractReportIssueDigest(report: AuditReport): ReportIssueDigest
           presetUsed: deg.presetUsed,
           suiteName: deg.suiteName,
           capabilityTier: deg.capabilityTier,
+          benchmarkPosition: deg.benchmarkComparison?.positionSummary,
+          closestReferenceModels: deg.benchmarkComparison?.closestAnchors.map((a) => ({
+            model: a.model,
+            score: a.score,
+            tier: a.tier,
+          })),
           pillarScores: deg.pillarScores?.map((p) => ({
             pillar: p.pillar,
             label: p.label,

@@ -1,7 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import type {
+  AntiDegradationBenchmarkComparison,
   AntiDegradationCapabilityTier,
   AntiDegradationPillarScore,
+  AntiDegradationReferenceAnchor,
   AntiDegradationSessionRecord,
   AntiDegradationSummary,
   AntiDegradationTaskAggregate,
@@ -124,6 +126,109 @@ export function classifyCapabilityTier(score: number): AntiDegradationCapability
   if (score >= 55) return 'strong';
   if (score >= 38) return 'lightweight';
   return 'degraded_or_weak';
+}
+
+/**
+ * Empirically calibrated reference anchor scores from 619 strictly tool-disabled (toolCalls = 0)
+ * live harness runs across GPT-6 and Claude 5.5/5.2 model tiers, aligned per preset weighting.
+ */
+export const EMPIRICAL_REFERENCE_ANCHORS: Record<AuditPreset, readonly AntiDegradationReferenceAnchor[]> = {
+  // Golden-12 (standard, exact measured scores)
+  standard: [
+    { model: 'gpt-6.3-astra (high)', family: 'gpt', tier: 'frontier', score: 80.5, note: 'High reasoning' },
+    { model: 'gpt-6.3-astra', family: 'gpt', tier: 'frontier', score: 76.5, note: 'Medium reasoning' },
+    { model: 'claude-opus-5.5', family: 'claude', tier: 'frontier', score: 72.4 },
+    { model: 'gpt-6.2-sol', family: 'gpt', tier: 'strong', score: 68.0 },
+    { model: 'claude-sonnet-5.5', family: 'claude', tier: 'strong', score: 57.9 },
+    { model: 'claude-fable-5.2', family: 'claude', tier: 'lightweight', score: 49.5, note: 'Code-focused gen' },
+    { model: 'claude-haiku-5.5', family: 'claude', tier: 'lightweight', score: 39.4 },
+    { model: 'gpt-6-luna', family: 'gpt', tier: 'degraded_or_weak', score: 31.6 },
+  ],
+  // Balanced-14 + Dynamic v4 7-Dim (deep: 76% Balanced-14 + 24% Dynamic v4 T1..T6)
+  deep: [
+    { model: 'gpt-6.3-astra', family: 'gpt', tier: 'frontier', score: 80.6 },
+    { model: 'claude-opus-5.5', family: 'claude', tier: 'frontier', score: 74.7 },
+    { model: 'gpt-6.2-sol', family: 'gpt', tier: 'frontier', score: 73.8 },
+    { model: 'claude-sonnet-5.5', family: 'claude', tier: 'strong', score: 64.5 },
+    { model: 'claude-fable-5.2', family: 'claude', tier: 'strong', score: 62.1, note: 'Code-focused gen' },
+    { model: 'claude-haiku-5.5', family: 'claude', tier: 'lightweight', score: 52.9 },
+    { model: 'gpt-6-luna', family: 'gpt', tier: 'degraded_or_weak', score: 28.7 },
+  ],
+  // Fast-6 (quick: 35% SimpleQA + 20% SuperGPQA + 15% BBEH + 30% Dynamic v4 T1/T3)
+  quick: [
+    { model: 'gpt-6.3-astra', family: 'gpt', tier: 'frontier', score: 78.7 },
+    { model: 'gpt-6.2-sol', family: 'gpt', tier: 'frontier', score: 74.6 },
+    { model: 'claude-opus-5.5', family: 'claude', tier: 'frontier', score: 73.5 },
+    { model: 'claude-sonnet-5.5', family: 'claude', tier: 'frontier', score: 71.1 },
+    { model: 'claude-fable-5.2', family: 'claude', tier: 'strong', score: 67.7 },
+    { model: 'claude-haiku-5.5', family: 'claude', tier: 'strong', score: 65.2 },
+    { model: 'gpt-6-luna', family: 'gpt', tier: 'degraded_or_weak', score: 31.5 },
+  ],
+};
+
+export function computeBenchmarkComparison(
+  overallScore: number,
+  preset: AuditPreset = 'standard',
+  locale: ReportLocale = 'zh',
+): AntiDegradationBenchmarkComparison {
+  const anchors = [...EMPIRICAL_REFERENCE_ANCHORS[preset]].sort((a, b) => b.score - a.score);
+  const top = anchors[0];
+  const bottom = anchors[anchors.length - 1];
+
+  // Rank anchors by distance to overallScore
+  const byDist = [...anchors].sort((a, b) => Math.abs(a.score - overallScore) - Math.abs(b.score - overallScore));
+  const nearest = byDist[0];
+  const closestAnchors = byDist.filter((a, idx) => idx === 0 || Math.abs(a.score - overallScore) <= 5.5).slice(0, 2);
+
+  // Locate bracketing upper & lower anchors
+  let upper: AntiDegradationReferenceAnchor | undefined;
+  let lower: AntiDegradationReferenceAnchor | undefined;
+  for (const a of anchors) {
+    if (a.score >= overallScore) upper = a;
+    else if (!lower) lower = a;
+  }
+
+  let positionSummary: string;
+  if (overallScore >= top.score) {
+    positionSummary = pickText(
+      locale,
+      `当前得分 ${overallScore}/100，达到或超过标定基准上限 ${top.model} (${top.score})，处于顶级旗舰区间。`,
+      `Score ${overallScore}/100 meets or exceeds top calibrated reference ${top.model} (${top.score}) in the Frontier tier.`,
+    );
+  } else if (overallScore <= bottom.score) {
+    positionSummary = pickText(
+      locale,
+      `当前得分 ${overallScore}/100，持平或低于最低标定基准 ${bottom.model} (${bottom.score})，处于轻量弱模或明显降智区间。`,
+      `Score ${overallScore}/100 is at or below lowest calibrated reference ${bottom.model} (${bottom.score}), indicating lightweight or degraded performance.`,
+    );
+  } else if (upper && lower) {
+    if (Math.abs(overallScore - nearest.score) <= 2.5) {
+      positionSummary = pickText(
+        locale,
+        `当前得分 ${overallScore}/100，与实测基准 ${nearest.model} (${nearest.score}) 高度接近（介于 ${lower.model} ${lower.score} 与 ${upper.model} ${upper.score} 之间）。`,
+        `Score ${overallScore}/100 closely matches calibrated reference ${nearest.model} (${nearest.score}) (between ${lower.model} ${lower.score} and ${upper.model} ${upper.score}).`,
+      );
+    } else {
+      positionSummary = pickText(
+        locale,
+        `当前得分 ${overallScore}/100，落于实测基准 ${lower.model} (${lower.score}) 与 ${upper.model} (${upper.score}) 之间，最接近 ${nearest.model} (${nearest.score})。`,
+        `Score ${overallScore}/100 falls between calibrated references ${lower.model} (${lower.score}) and ${upper.model} (${upper.score}), closest to ${nearest.model} (${nearest.score}).`,
+      );
+    }
+  } else {
+    positionSummary = pickText(
+      locale,
+      `当前得分 ${overallScore}/100，最接近实测基准 ${nearest.model} (${nearest.score})。`,
+      `Score ${overallScore}/100 is closest to calibrated reference ${nearest.model} (${nearest.score}).`,
+    );
+  }
+
+  return {
+    presetBasis: preset,
+    closestAnchors,
+    positionSummary,
+    anchors,
+  };
 }
 
 function buildTextRequest(
@@ -374,6 +479,7 @@ export function summarizeAntiDegradationSessions(input: {
 
   const pillarScores = computePillarScores(sessions);
   const capabilityTier = classifyCapabilityTier(overallScore);
+  const benchmarkComparison = computeBenchmarkComparison(overallScore, presetUsed ?? 'standard', locale);
 
   const degradationFlags: string[] = [];
   if (intermittentDegradationDetected) {
@@ -504,6 +610,7 @@ export function summarizeAntiDegradationSessions(input: {
     presetUsed,
     suiteName,
     capabilityTier,
+    benchmarkComparison,
     pillarScores,
     overallScore,
     passedCount,

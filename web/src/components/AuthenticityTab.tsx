@@ -418,6 +418,117 @@ export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityRep
             </div>
           </div>
 
+          {auth.antiDegradation.benchmarkComparison && (() => {
+            const cmp = auth.antiDegradation.benchmarkComparison!;
+            const degScore = auth.antiDegradation.overallScore;
+            const closestNames = new Set(cmp.closestAnchors.map((a) => a.model));
+            const clampedPct = Math.max(4, Math.min(96, degScore));
+            const ranked = [
+              ...cmp.anchors.map((a) => ({ kind: 'ref' as const, model: a.model, score: a.score, isClosest: closestNames.has(a.model) })),
+              { kind: 'current' as const, model: '当前模型', score: degScore, isClosest: false },
+            ].sort((a, b) => b.score - a.score || (a.kind === 'current' ? -1 : 1));
+            return (
+              <div className="mc-subtle rounded-lg p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-baseline gap-2.5">
+                    <span
+                      className={`font-mono text-3xl font-extrabold leading-none ${
+                        degScore >= 70
+                          ? 'text-emerald-400'
+                          : degScore >= 55
+                            ? 'text-blue-400'
+                            : degScore >= 38
+                              ? 'text-amber-400'
+                              : 'text-rose-400'
+                      }`}
+                    >
+                      {degScore}
+                    </span>
+                    <span className="font-mono text-xs text-slate-400">/ 100</span>
+                    <span className="text-xs text-slate-200 font-medium">{cmp.positionSummary}</span>
+                  </div>
+                </div>
+
+                {/* 0..100 Empirical Calibration Scale */}
+                <div className="relative pt-6 pb-1">
+                  <div
+                    className="absolute top-0 -translate-x-1/2 flex flex-col items-center z-10"
+                    style={{ left: `${clampedPct}%` }}
+                  >
+                    <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white font-mono text-[10px] font-bold whitespace-nowrap">
+                      当前 {degScore}
+                    </span>
+                    <span className="w-0.5 h-3 bg-blue-500" />
+                  </div>
+                  <div className="relative h-2.5 rounded-full overflow-hidden flex bg-slate-800">
+                    <div className="w-[38%] bg-rose-500/35" />
+                    <div className="w-[17%] bg-amber-500/40" />
+                    <div className="w-[15%] bg-blue-500/45" />
+                    <div className="w-[30%] bg-emerald-500/45" />
+                  </div>
+                  {cmp.anchors.map((a) => (
+                    <span
+                      key={a.model}
+                      title={`${a.model}: ${a.score}`}
+                      style={{ left: `${Math.max(2, Math.min(98, a.score))}%` }}
+                      className={`absolute top-[25px] -translate-x-1/2 rounded-full border-2 ${
+                        closestNames.has(a.model)
+                          ? 'w-2.5 h-2.5 bg-blue-400 border-blue-200 z-10'
+                          : 'w-2 h-2 bg-slate-900 border-slate-400'
+                      }`}
+                    />
+                  ))}
+                  <div className="flex justify-between text-[10px] font-mono text-slate-400 mt-1.5">
+                    <span>0–38 弱模/降智</span>
+                    <span>38–55 轻量</span>
+                    <span>55–70 强力中杯</span>
+                    <span>70–100 旗舰</span>
+                  </div>
+                </div>
+
+                {/* Ranked Reference Model Chips */}
+                <div className="space-y-1">
+                  <div className="text-[11px] text-slate-400 font-medium">
+                    经验参考模型分数坐标（619 次禁工具实机标定 · {cmp.presetBasis}）
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {ranked.map((item) => {
+                      if (item.kind === 'current') {
+                        return (
+                          <span
+                            key="__current__"
+                            className="px-2 py-0.5 rounded-md border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 font-mono text-[11px] font-bold"
+                          >
+                            ★ {item.model} · {item.score}
+                          </span>
+                        );
+                      }
+                      const diff = Math.round((degScore - item.score) * 10) / 10;
+                      const diffTxt = `${diff >= 0 ? '+' : ''}${diff}`;
+                      return (
+                        <span
+                          key={item.model}
+                          className={`px-2 py-0.5 rounded-md border font-mono text-[11px] ${
+                            item.isClosest
+                              ? 'border-blue-500/60 bg-blue-500/15 text-blue-200 font-semibold'
+                              : 'border-slate-700/80 bg-slate-900/40 text-slate-300'
+                          }`}
+                        >
+                          {item.model} <strong>{item.score}</strong>
+                          {item.isClosest && (
+                            <span className="ml-1 px-1 py-0 rounded bg-blue-600/40 text-[10px] text-blue-100">
+                              最接近 {diffTxt}
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {auth.antiDegradation.pillarScores && auth.antiDegradation.pillarScores.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
               {auth.antiDegradation.pillarScores.map((p) => (

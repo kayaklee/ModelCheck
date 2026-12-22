@@ -15,6 +15,7 @@ import {
   buildConstraintProblemForSession,
   buildTaskSpecsForSession,
   classifyCapabilityTier,
+  computeBenchmarkComparison,
   summarizeAntiDegradationSessions,
   wilsonIntervalPct,
 } from '../src/core/intelligence/anti-degradation.js';
@@ -683,11 +684,25 @@ function solve(input) {
       expect(res.passed, `passed=false for ${sp.id}: ${res.diagnostic}`).toBe(true);
     }
 
-    // Verify capability tier classifier boundaries
+    // Verify capability tier classifier boundaries & empirical reference model mapping
     expect(classifyCapabilityTier(76)).toBe('frontier');
     expect(classifyCapabilityTier(62)).toBe('strong');
     expect(classifyCapabilityTier(45)).toBe('lightweight');
     expect(classifyCapabilityTier(31)).toBe('degraded_or_weak');
+
+    const cmpLow = computeBenchmarkComparison(32, 'standard', 'zh');
+    expect(cmpLow.closestAnchors[0].model).toBe('gpt-6-luna');
+    expect(cmpLow.positionSummary).toContain('gpt-6-luna');
+
+    const cmpMid = computeBenchmarkComparison(59, 'standard', 'zh');
+    expect(cmpMid.closestAnchors[0].model).toBe('claude-sonnet-5.5');
+    expect(cmpMid.positionSummary).toContain('claude-sonnet-5.5');
+
+    const cmpFrontier = computeBenchmarkComparison(74, 'standard', 'en');
+    expect(cmpFrontier.closestAnchors.map((a) => a.model)).toContain('claude-opus-5.5');
+    expect(cmpFrontier.positionSummary).toContain('claude-opus-5.5');
+    expect(cmpFrontier.positionSummary).toContain('gpt-6.3-astra');
+    expect(cmpFrontier.anchors.length).toBeGreaterThanOrEqual(7);
   });
 
   it('computes accurate Wilson 95% confidence intervals and flags intermittent mixed-pool degradation', () => {

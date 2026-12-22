@@ -226,6 +226,16 @@ export function formatTerminalReport(report: AuditReport): string {
             ? ` | 独立 Session=${sCount} 轮, 降智概率=${d.degradationProbabilityPct}% (95% CI ${d.sessionDegradationCi95[0]}%–${d.sessionDegradationCi95[1]}%, 任务失效率 ${d.taskDegradationRatePct}%)${d.intermittentDegradationDetected ? ` ${ANSI.red}[间歇性降智!]${ANSI.reset}` : ''}`
             : '';
         lines.push(`      权威能力与防降智  : ${d.overallScore}/100 (通过 ${d.passedCount}/${d.totalCount})${tierInfo}${suiteInfo}${probStr}`);
+        if (d.benchmarkComparison) {
+          lines.push(`      经验模型对标      : ${ANSI.cyan}${d.benchmarkComparison.positionSummary}${ANSI.reset}`);
+          const refLadder = d.benchmarkComparison.anchors
+            .map((ref) => {
+              const isNear = d.benchmarkComparison!.closestAnchors.some((c) => c.model === ref.model);
+              return isNear ? `${ANSI.bold}[${ref.model} ${ref.score}]${ANSI.reset}` : `${ref.model} ${ref.score}`;
+            })
+            .join(' | ');
+          lines.push(`      实测标定坐标      : ${refLadder}`);
+        }
         if (d.pillarScores && d.pillarScores.length > 0) {
           const pSummary = d.pillarScores.map((p) => `${p.label}:${p.score}(${p.weight}%)`).join(' | ');
           lines.push(`      MECE 维度拆解     : ${pSummary}`);
@@ -502,6 +512,38 @@ function formatModelMarkdown(m: ModelAuditReport): string[] {
       md.push(
         `- **权威能力分级与防降智评估**: **${d.overallScore}/100** (${d.passedCount}/${d.totalCount} passed)${tierStr}${suiteStr} | **独立 Session**: ${sCount} 轮 | **Session 降智概率**: **${d.degradationProbabilityPct ?? 0}%** (95% CI ${d.sessionDegradationCi95?.[0] ?? 0}%–${d.sessionDegradationCi95?.[1] ?? 0}%, 任务失效率 ${d.taskDegradationRatePct ?? 0}%)${d.intermittentDegradationDetected ? ' · 🚨 **检出间歇性降智**' : ''}`,
       );
+      if (d.benchmarkComparison) {
+        const cmp = d.benchmarkComparison;
+        md.push(`  - **经验参考模型对标** (${cmp.presetBasis} 实测标定): ${cmp.positionSummary}`);
+        const closestSet = new Set(cmp.closestAnchors.map((c) => c.model));
+        const ranked = [
+          ...cmp.anchors.map((ref) => ({
+            label: ref.model,
+            score: ref.score,
+            tier: ref.tier,
+            note: closestSet.has(ref.model)
+              ? `最接近参考（Δ ${(d.overallScore - ref.score >= 0 ? '+' : '') + (Math.round((d.overallScore - ref.score) * 10) / 10)}）`
+              : ref.note ?? '实机标定参考',
+            isCurrent: false,
+          })),
+          {
+            label: `★ ${m.model}（当前被测模型）`,
+            score: d.overallScore,
+            tier: d.capabilityTier ?? '-',
+            note: '本次实测加权总分',
+            isCurrent: true,
+          },
+        ].sort((x, y) => y.score - x.score || (x.isCurrent ? -1 : 1));
+        md.push('');
+        md.push(`| 参考/被测模型 | 评分 (/100) | 档位 | 说明 |`);
+        md.push(`| --- | ---: | :---: | --- |`);
+        for (const row of ranked) {
+          const nameCell = row.isCurrent ? `**${row.label}**` : row.label;
+          const scoreCell = row.isCurrent ? `**${row.score}**` : String(row.score);
+          md.push(`| ${nameCell} | ${scoreCell} | \`${row.tier}\` | ${row.note} |`);
+        }
+        md.push('');
+      }
       if (d.pillarScores && d.pillarScores.length > 0) {
         md.push(
           `  - MECE 能力维度: ${d.pillarScores.map((p) => `**${p.label}** ${p.score}/100 (权重 ${p.weight}%, ${p.source})`).join(' · ')}`,

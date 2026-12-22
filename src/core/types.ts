@@ -596,6 +596,25 @@ export interface AntiDegradationPillarScore {
   questionCount: number;
 }
 
+export interface AntiDegradationReferenceAnchor {
+  model: string;
+  family: 'gpt' | 'claude';
+  tier: AntiDegradationCapabilityTier;
+  score: number;
+  note?: string;
+}
+
+export interface AntiDegradationBenchmarkComparison {
+  /** Which preset's empirical reference table was used ('quick' | 'standard' | 'deep'). */
+  presetBasis: AuditPreset;
+  /** Closest calibrated reference model(s) to this model's overallScore. */
+  closestAnchors: AntiDegradationReferenceAnchor[];
+  /** Human-readable localized positioning summary comparing overallScore against calibrated models. */
+  positionSummary: string;
+  /** Full descending empirical reference ladder for visual ruler/comparison rendering. */
+  anchors: AntiDegradationReferenceAnchor[];
+}
+
 export interface AntiDegradationTaskResult {
   id: string;
   name: string;
@@ -669,6 +688,8 @@ export interface AntiDegradationSummary {
   suiteName?: string;
   /** Empirically calibrated capability tier based on weighted frontier score. */
   capabilityTier?: AntiDegradationCapabilityTier;
+  /** Mapping of overallScore against empirically calibrated reference models (619 tool-disabled runs). */
+  benchmarkComparison?: AntiDegradationBenchmarkComparison;
   /** Weighted per-pillar breakdown across MECE benchmark pillars. */
   pillarScores?: AntiDegradationPillarScore[];
   overallScore: number;
