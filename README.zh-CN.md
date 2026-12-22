@@ -78,6 +78,47 @@
 
 ---
 
+## 支持检测的对象与模型覆盖清单
+
+ModelCheck 的支持范围分为**「不限型号的通用全维度检测」**与**「内置离线参考库的主动真伪指纹归因」**两个层次：
+
+### 1. 通用全维度检测（不限具体模型型号）
+以下任意接入点上的**任何模型 ID** 均可执行完整的**协议/Harness 能力兼容矩阵、跨协议多模态防丢图、确定性防降智体检、TTFT/TPOT/TPS 性能基准、并发稳定性压测、超长上下文防截断边界与 Token 计费双向对账**：
+- **HTTP API 接入点**：兼容 **OpenAI Chat Completions**、**OpenAI Responses API**、**Anthropic Messages API** 或 **Google Gemini Native** 协议的任意官方接口、聚合中转站、云代理或自建推理服务。
+- **本地已认证 CLI Harness**：本机已完成登录认证的 **Claude Code（`claude`）**、**Antigravity（`agy`）** 或 **OpenAI Codex（`codex`）** 中的任意可用模型。
+
+### 2. 「真伪防套壳指纹归因」内置离线参考库覆盖清单
+
+未收录在指纹库中的模型会被清晰标注为 `未收录`，并照常完成其余全部能力、协议、延迟、稳定性、边界与计费检测；已收录模型则会直接输出 **Top-K 身份匹配概率**与真伪裁决：
+
+#### ① Dubias 行为指纹库（16 个家族 · 共 84 个模型，[`data/bank_meta.json`](./data/bank_meta.json)）
+
+| 家族 | 数量 | 收录模型 |
+| :--- | :---: | :--- |
+| **Claude** | 13 | `claude-haiku-4.5`, `claude-sonnet-4.6`, `claude-opus-4.6`, `claude-opus-4.7`, `claude-opus-4.8`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-fable-5.1`, `claude-fable-5.2`, `claude-haiku-5.5`, `claude-sonnet-5.5`, `claude-opus-5.5` |
+| **GPT** | 13 | `gpt-4o`, `gpt-5.4`, `gpt-5.5`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.3-astra` |
+| **Gemini** | 12 | `gemini-2.5-pro`, `gemini-3.1-pro-preview`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.7-flash`, `gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-helium` |
+| **DeepSeek** | 8 | `deepseek-v3.2`, `deepseek-v4-flash`, `deepseek-v4-flash-0731`, `deepseek-v4-pro`, `deepseek-v4-pro-0813`, `deepseek-v4.1-flash`, `deepseek-v4.1-flash-1017`, `deepseek-v4.1-flash-1214` |
+| **Qwen** | 6 | `qwen3.8-max-0902`, `qwen3.8-27b`, `qwen3.8-omni-flash`, `qwen3.8-flash`, `qwen4-max`, `qwen4-35b-a3b` |
+| **GLM** | 5 | `glm-5.2`, `glm-5.3`, `glm-5.3-flash`, `glm-5.3-flashx`, `glm-5.4` |
+| **Muse** | 5 | `muse-spark-1.2`, `muse-spark-1.3`, `muse-wonder`, `muse-ember`, `muse-ember-1.1` |
+| **MiMo** | 4 | `mimo-v2.5`, `mimo-v2.5-pro`, `mimo-v2.6-flash`, `mimo-v2.6-pro` |
+| **Grok** | 3 | `grok-4.5`, `grok-4.6`, `grok-4.7` |
+| **Kimi** | 3 | `kimi-k2.8-preview`, `kimi-k3`, `kimi-k3.1-pro` |
+| **Hunyuan** | 3 | `hy4-preview`, `hy4`, `hy4-flash` |
+| **Seed** | 3 | `seed-2.0-mini`, `seed-2.0-lite`, `seed-2.1-turbo` |
+| **Step** | 2 | `step-5-preview`, `step-5` |
+| **MiniMax** | 2 | `minimax-m3.1-flash`, `minimax-m4` |
+| **SWE / Ergo** | 2 | `swe-2.1`, `ergo-1.0` |
+
+#### ② ModelTrace v6 开集拒绝库（22 个模型，[`data/modeltrace_bank.json`](./data/modeltrace_bank.json)）
+- 覆盖 **GPT-5.4 – GPT-6.2**（12 款）与 **Claude 4.5 – Claude 5.5**（10 款），并支持**库外未知模型开集拒识（Open-Set Rejection）**。
+
+#### ③ 自适应贝叶斯分词器探针库（62 类分词器 / 30+ 厂商，[`data/tokenizer_bank.json`](./data/tokenizer_bank.json)）
+- 覆盖 OpenAI（`o200k_base`、`cl100k_base` 等）、Google（Gemma 1–4 / Gemini）、Meta（Llama 1–4）、Mistral（Tekken / SentencePiece）、DeepSeek（V2–V4）、Qwen（1–3.5+）、智谱 GLM（ChatGLM2–GLM-5）、Moonshot Kimi（K2/K3）、MiniMax、百度文心 ERNIE、腾讯混元 Hunyuan、字节豆包 Seed、InternLM、Yi、Cohere、Falcon、Granite 等主流开源与商用分词器。
+
+---
+
 ## 快速开始
 
 环境要求：**Node.js ≥ 22**（使用原生 `fetch`、`WebAssembly` 与 `node:sqlite`）。生成 A4 PDF 时会自动调用本机已安装的 Chrome / Chromium / Edge 浏览器（零额外大体积依赖）。

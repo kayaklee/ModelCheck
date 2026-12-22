@@ -78,6 +78,47 @@ Provide either an **HTTP API (`Base URL` + `API Key`)** or a **local authenticat
 
 ---
 
+## Supported Targets & Model Coverage
+
+ModelCheck separates **universal auditing** (works with *any* model ID) from **active behavioral fingerprint attribution** (requires the model to be enrolled in the bundled offline reference banks):
+
+### 1. Universal Full-Spectrum Auditing (Any Model ID)
+Every model exposed through the following interfaces supports full **protocol/harness compatibility probing**, **cross-protocol multimodal anti-silent-drop verification**, **deterministic anti-degradation benchmarking**, **streaming TTFT / TPOT / TPS measurement**, **concurrency stability stress testing**, **long-context anti-truncation boundary testing**, and **bidirectional token billing reconciliation**:
+- **HTTP API Endpoints**: Any provider, relay, proxy, or self-hosted server speaking **OpenAI Chat Completions**, **OpenAI Responses API**, **Anthropic Messages API**, or **Google Gemini Native**.
+- **Local Authenticated CLI Harnesses**: Any model configured in local **Claude Code (`claude`)**, **Antigravity (`agy`)**, or **OpenAI Codex (`codex`)**.
+
+### 2. Bundled Offline Authenticity & Anti-Spoofing Reference Banks
+
+Models not listed in the fingerprint banks are clearly labeled `Unlisted` and still complete all remaining capability, protocol, latency, stability, boundary, and billing checks.
+
+#### Dubias Behavioral Fingerprint Bank (84 Models across 16 Families — [`data/bank_meta.json`](./data/bank_meta.json))
+
+| Family | Count | Enrolled Models |
+| :--- | :---: | :--- |
+| **Claude** | 13 | `claude-haiku-4.5`, `claude-sonnet-4.6`, `claude-opus-4.6`, `claude-opus-4.7`, `claude-opus-4.8`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-fable-5.1`, `claude-fable-5.2`, `claude-haiku-5.5`, `claude-sonnet-5.5`, `claude-opus-5.5` |
+| **GPT** | 13 | `gpt-4o`, `gpt-5.4`, `gpt-5.5`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.3-astra` |
+| **Gemini** | 12 | `gemini-2.5-pro`, `gemini-3.1-pro-preview`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.7-flash`, `gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-helium` |
+| **DeepSeek** | 8 | `deepseek-v3.2`, `deepseek-v4-flash`, `deepseek-v4-flash-0731`, `deepseek-v4-pro`, `deepseek-v4-pro-0813`, `deepseek-v4.1-flash`, `deepseek-v4.1-flash-1017`, `deepseek-v4.1-flash-1214` |
+| **Qwen** | 6 | `qwen3.8-max-0902`, `qwen3.8-27b`, `qwen3.8-omni-flash`, `qwen3.8-flash`, `qwen4-max`, `qwen4-35b-a3b` |
+| **GLM** | 5 | `glm-5.2`, `glm-5.3`, `glm-5.3-flash`, `glm-5.3-flashx`, `glm-5.4` |
+| **Muse** | 5 | `muse-spark-1.2`, `muse-spark-1.3`, `muse-wonder`, `muse-ember`, `muse-ember-1.1` |
+| **MiMo** | 4 | `mimo-v2.5`, `mimo-v2.5-pro`, `mimo-v2.6-flash`, `mimo-v2.6-pro` |
+| **Grok** | 3 | `grok-4.5`, `grok-4.6`, `grok-4.7` |
+| **Kimi** | 3 | `kimi-k2.8-preview`, `kimi-k3`, `kimi-k3.1-pro` |
+| **Hunyuan** | 3 | `hy4-preview`, `hy4`, `hy4-flash` |
+| **Seed** | 3 | `seed-2.0-mini`, `seed-2.0-lite`, `seed-2.1-turbo` |
+| **Step** | 2 | `step-5-preview`, `step-5` |
+| **MiniMax** | 2 | `minimax-m3.1-flash`, `minimax-m4` |
+| **SWE / Ergo** | 2 | `swe-2.1`, `ergo-1.0` |
+
+#### ModelTrace v6 Open-Set Rejection Bank (22 Models — [`data/modeltrace_bank.json`](./data/modeltrace_bank.json))
+- Covers **GPT-5.4 – GPT-6.2** (12 models) and **Claude 4.5 – Claude 5.5** (10 models) with calibrated **open-set unknown rejection** for out-of-bank models.
+
+#### Adaptive Bayesian Tokenizer Bank (62 Classes across 30+ Labs — [`data/tokenizer_bank.json`](./data/tokenizer_bank.json))
+- Covers OpenAI (`o200k_base`, `cl100k_base`, etc.), Google (Gemma 1–4 / Gemini), Meta (Llama 1–4), Mistral (Tekken / SentencePiece), DeepSeek (V2–V4), Qwen (1–3.5+), Zhipu GLM (ChatGLM2–GLM-5), Moonshot Kimi (K2/K3), MiniMax, Baidu ERNIE, Tencent Hunyuan, ByteDance Seed, InternLM, Yi, Cohere, Falcon, Granite, and more.
+
+---
+
 ## Quick Start
 
 Requires **Node.js ≥ 22** (uses built-in `fetch`, `WebAssembly`, and `node:sqlite`). A4 PDF generation uses your local Chrome / Chromium / Edge browser (no extra npm bloat).
