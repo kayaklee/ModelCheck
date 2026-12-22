@@ -990,7 +990,26 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       thinkingReplay: 'Thinking 回放计量',
       bufferingAlerts: '代理伪流式缓冲告警',
       timesUnit: '次',
-      layer4Title: 'Layer 4 · 确定性防降智能力体检 (程序化判分)',
+      layer4Title: 'Layer 4 · 权威基准能力分级与防降智评估 (程序化判分)',
+      degTierLabels: {
+        frontier: '旗舰档位 Frontier',
+        strong: '强力中杯 Strong',
+        lightweight: '轻量档位 Lightweight',
+        degraded_or_weak: '疑似降智 / 弱模型',
+      },
+      degPillarTitle: 'MECE 能力维度拆解',
+      degWeight: '权重',
+      degSourceCol: '权威基准来源',
+      degSessionProb: 'Session 降智概率',
+      degTaskFailRate: '任务级失效率',
+      degScoreSpread: '跨 Session 得分稳定性',
+      degSessionsOverview: '各独立 Session 结果',
+      degIntermittentBadge: '🚨 疑似间歇性/混合池降智',
+      degStableAcross: '跨 Session 稳定',
+      degPassRate: '多轮通过率',
+      degScoreRange: '均分 / 区间',
+      degSessionCol: 'Session',
+      degProbShort: '降智率',
       colTask: '评测任务',
       colScore: '得分',
       colReasoning: '思考链',
@@ -1318,7 +1337,26 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       thinkingReplay: 'Thinking Replay Accounting',
       bufferingAlerts: 'Proxy Buffered / Fake SSE Alerts',
       timesUnit: '',
-      layer4Title: 'Layer 4 · Deterministic Anti-Degradation Benchmark',
+      layer4Title: 'Layer 4 · Frontier Capability Tiering & Anti-Degradation Audit',
+      degTierLabels: {
+        frontier: 'Frontier Tier',
+        strong: 'Strong Mid-Tier',
+        lightweight: 'Lightweight Tier',
+        degraded_or_weak: 'Degraded / Weak',
+      },
+      degPillarTitle: 'MECE Capability Pillar Breakdown',
+      degWeight: 'Weight',
+      degSourceCol: 'Benchmark Source',
+      degSessionProb: 'Session Degradation Prob',
+      degTaskFailRate: 'Task-Level Failure Rate',
+      degScoreSpread: 'Cross-Session Stability',
+      degSessionsOverview: 'Independent Session Outcomes',
+      degIntermittentBadge: '🚨 Intermittent / Mixed-Pool Downgrade',
+      degStableAcross: 'Consistent Across Sessions',
+      degPassRate: 'Pass Rate',
+      degScoreRange: 'Mean / Range',
+      degSessionCol: 'Session',
+      degProbShort: 'Deg Prob',
       colTask: 'Benchmark Task',
       colScore: 'Score',
       colReasoning: 'Reasoning',
@@ -2010,7 +2048,10 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       const tpsVal = pf?.tokensPerSecond?.p50;
 
       const degLine = auth?.antiDegradation
-        ? t.antiDegShort + ' ' + auth.antiDegradation.overallScore + '/100 (' + auth.antiDegradation.passedCount + '/' + auth.antiDegradation.totalCount + ')'
+        ? t.antiDegShort + ' ' + auth.antiDegradation.overallScore + '/100' +
+          ((auth.antiDegradation.sessionCount || 1) > 1
+            ? ' · ' + t.degProbShort + ' ' + (auth.antiDegradation.degradationProbabilityPct ?? 0) + '% (' + auth.antiDegradation.sessionCount + 'S)'
+            : ' (' + auth.antiDegradation.passedCount + '/' + auth.antiDegradation.totalCount + ')')
         : '';
       const fpLine = auth?.dubias
         ? 'Top-1: ' + auth.dubias.prediction + ' (' + fmtPct(auth.dubias.probability, true) + ')'
@@ -2511,12 +2552,18 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
 
     const degRows = (deg?.tasks || []).map((task, ti) => {
       const tid = 'deg-' + modelIdx + '-' + ti;
+      const sessionBadge = task.sessionIndex
+        ? '<span class="pill pill-muted mono" style="margin-right:5px">S' + task.sessionIndex + (task.variantId ? '·' + esc(task.variantId) : '') + '</span>'
+        : '';
+      const sourceBadge = task.sourceBenchmark
+        ? '<span class="pill pill-accent mono" style="margin-left:6px;font-size:10px">' + esc(task.sourceBenchmark) + '</span>'
+        : '';
       return (
         '<tr class="probe-row" data-toggle-probe="' + tid + '">' +
-          '<td style="font-weight:600">' + (PRINT_MODE ? '' : '▸ ') + esc(task.name) + '</td>' +
-          '<td class="mono right">' + task.score + '/100</td>' +
+          '<td style="font-weight:600">' + (PRINT_MODE ? '' : '▸ ') + sessionBadge + esc(task.name) + sourceBadge + '</td>' +
+          '<td class="mono right nowrap">' + task.score + '/100</td>' +
           '<td><span class="pill ' + (task.passed ? 'pill-ok' : 'pill-fail') + '">' + (task.passed ? 'PASS' : 'FAIL') + '</span></td>' +
-          '<td class="mono right">' + Math.round(task.latencyMs) + ' ms</td>' +
+          '<td class="mono right nowrap">' + Math.round(task.latencyMs) + ' ms</td>' +
           '<td class="center">' + (task.reasoningObserved ? '<span class="pill pill-purple">' + esc(t.hasReasoning) + '</span>' : '<span class="muted xs">-</span>') + '</td>' +
           '<td class="xs muted">' + esc(task.diagnostic || task.error || '-') + '</td>' +
         '</tr>' +
@@ -2536,6 +2583,87 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
         '</td></tr>'
       );
     }).join('');
+
+    const degMultiSessionHtml = deg && (deg.sessionCount || 0) >= 1
+      ? (function () {
+          const sCount = deg.sessionCount || 1;
+          const degProb = deg.degradationProbabilityPct ?? 0;
+          const sCi = deg.sessionDegradationCi95 || [0, 0];
+          const tFail = deg.taskDegradationRatePct ?? 0;
+          const tCi = deg.taskDegradationCi95 || [0, 0];
+          const probColor = degProb === 0 ? 'var(--ok)' : degProb <= 35 ? 'var(--warn)' : 'var(--fail)';
+          const sessionPills = (deg.sessions || []).map((s) =>
+            '<span class="pill ' + (s.degraded ? 'pill-fail' : 'pill-ok') + ' mono" title="' + esc(s.sessionId) + '">' +
+              'S' + s.sessionIndex + ': ' + s.score + (s.degraded ? ' ⚠️' : ' ✓') + ' (' + s.passedCount + '/' + s.totalCount + ')' +
+            '</span>'
+          ).join(' ');
+          const aggTable = sCount > 1 && (deg.taskAggregates || []).length > 0
+            ? '<div class="table-wrap" style="margin-bottom:10px">' +
+                '<table>' +
+                  '<thead><tr><th>' + esc(t.colTask) + '</th><th class="right">' + esc(t.degPassRate) + '</th><th class="right">' + esc(t.degTaskFailRate) + '</th><th class="right">' + esc(t.degScoreRange) + '</th><th class="right">' + esc(t.colReasoning) + '</th></tr></thead>' +
+                  '<tbody>' +
+                    deg.taskAggregates.map((agg) =>
+                      '<tr>' +
+                        '<td style="font-weight:600">' + esc(agg.name) + '</td>' +
+                        '<td class="right mono nowrap"><span class="pill ' + (agg.passRatePct >= 80 ? 'pill-ok' : agg.passRatePct >= 50 ? 'pill-warn' : 'pill-fail') + '">' + agg.passedRuns + '/' + agg.runs + ' (' + agg.passRatePct + '%)</span></td>' +
+                        '<td class="right mono nowrap" style="color:' + (agg.degradationRatePct > 0 ? 'var(--fail)' : 'var(--ok)') + '">' + agg.degradationRatePct + '%</td>' +
+                        '<td class="right mono nowrap">' + agg.meanScore + ' (' + agg.minScore + '–' + agg.maxScore + ')</td>' +
+                        '<td class="right mono nowrap">' + agg.reasoningRatePct + '%</td>' +
+                      '</tr>'
+                    ).join('') +
+                  '</tbody>' +
+                '</table>' +
+              '</div>'
+            : '';
+          const pillarStripHtml = (deg.pillarScores || []).length > 0
+            ? '<div style="margin-bottom:10px">' +
+                '<div class="xs muted" style="margin-bottom:6px;font-weight:600">' + esc(t.degPillarTitle) + (deg.suiteName ? ' · ' + esc(deg.suiteName) : '') + '</div>' +
+                '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px">' +
+                  deg.pillarScores.map((ps) => {
+                    const pColor = ps.score >= 70 ? 'var(--ok)' : ps.score >= 45 ? 'var(--warn)' : 'var(--fail)';
+                    return (
+                      '<div class="subcard" style="padding:8px 10px">' +
+                        '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:6px">' +
+                          '<span class="xs" style="font-weight:600;color:var(--fg)">' + esc(ps.label) + '</span>' +
+                          '<span class="mono" style="font-size:13px;font-weight:800;color:' + pColor + '">' + ps.score + '</span>' +
+                        '</div>' +
+                        '<div class="bar-track" style="margin:5px 0 4px;height:5px"><div class="bar-fill ' + (ps.score >= 70 ? 'ok' : ps.score >= 45 ? 'warn' : 'fail') + '" style="width:' + Math.min(100, ps.score) + '%"></div></div>' +
+                        '<div class="xs muted mono" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(ps.source) + '">' +
+                          esc(t.degWeight) + ' ' + ps.weight + '% · ' + ps.questionCount + 'Q · ' + esc(ps.source) +
+                        '</div>' +
+                      '</div>'
+                    );
+                  }).join('') +
+                '</div>' +
+              '</div>'
+            : '';
+          return (
+            pillarStripHtml +
+            '<div class="grid-4" style="margin-bottom:10px">' +
+              '<div class="subcard">' +
+                '<div class="xs muted">' + esc(t.degSessionProb) + '</div>' +
+                '<div class="mono" style="font-size:17px;font-weight:800;margin-top:2px;color:' + probColor + '">' + degProb + '%</div>' +
+                '<div class="xs muted mono">' + (deg.degradedSessionCount ?? 0) + '/' + sCount + ' S · 95% CI ' + sCi[0] + '–' + sCi[1] + '%</div>' +
+              '</div>' +
+              '<div class="subcard">' +
+                '<div class="xs muted">' + esc(t.degTaskFailRate) + '</div>' +
+                '<div class="mono" style="font-size:17px;font-weight:800;margin-top:2px;color:' + (tFail === 0 ? 'var(--ok)' : tFail <= 25 ? 'var(--warn)' : 'var(--fail)') + '">' + tFail + '%</div>' +
+                '<div class="xs muted mono">' + deg.passedCount + '/' + deg.totalCount + ' PASS · CI ' + tCi[0] + '–' + tCi[1] + '%</div>' +
+              '</div>' +
+              '<div class="subcard">' +
+                '<div class="xs muted">' + esc(t.degScoreSpread) + '</div>' +
+                '<div class="mono" style="font-size:16px;font-weight:700;margin-top:2px">' + (deg.minSessionScore ?? deg.overallScore) + '–' + (deg.maxSessionScore ?? deg.overallScore) + ' <span class="xs muted">(σ=' + (deg.sessionScoreStddev ?? 0) + ')</span></div>' +
+                '<div class="xs" style="margin-top:2px">' + (deg.intermittentDegradationDetected ? '<span class="pill pill-fail">' + esc(t.degIntermittentBadge) + '</span>' : '<span class="muted">' + esc(t.degStableAcross) + '</span>') + '</div>' +
+              '</div>' +
+              '<div class="subcard">' +
+                '<div class="xs muted">' + esc(t.degSessionsOverview) + ' (' + sCount + ')</div>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px">' + (sessionPills || '<span class="xs muted">-</span>') + '</div>' +
+              '</div>' +
+            '</div>' +
+            aggTable
+          );
+        })()
+      : '';
 
     return (
       '<div class="stack">' +
@@ -2605,10 +2733,20 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
 
         (deg
           ? '<div class="subcard">' +
-              '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
-                '<strong>' + esc(t.layer4Title) + '</strong>' +
-                '<span class="pill ' + (deg.overallScore >= 80 ? 'pill-ok' : deg.overallScore >= 60 ? 'pill-warn' : 'pill-fail') + ' mono">' + deg.overallScore + '/100 (' + deg.passedCount + '/' + deg.totalCount + ' PASS)</span>' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap">' +
+                '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
+                  '<strong>' + esc(t.layer4Title) + '</strong>' +
+                  (deg.capabilityTier
+                    ? '<span class="pill ' + (deg.capabilityTier === 'frontier' ? 'pill-ok' : deg.capabilityTier === 'strong' ? 'pill-accent' : deg.capabilityTier === 'lightweight' ? 'pill-warn' : 'pill-fail') + '">' +
+                        esc((t.degTierLabels && t.degTierLabels[deg.capabilityTier]) || deg.capabilityTier) +
+                      '</span>'
+                    : '') +
+                '</div>' +
+                '<span class="pill ' + (deg.overallScore >= 55 && !deg.intermittentDegradationDetected ? 'pill-ok' : deg.overallScore >= 40 ? 'pill-warn' : 'pill-fail') + ' mono">' +
+                  deg.overallScore + '/100 (' + deg.passedCount + '/' + deg.totalCount + ' PASS · ' + (deg.sessionCount || 1) + ' Sessions)' +
+                '</span>' +
               '</div>' +
+              degMultiSessionHtml +
               '<div class="table-wrap">' +
                 '<table>' +
                   '<thead><tr><th>' + esc(t.colTask) + '</th><th class="right">' + esc(t.colScore) + '</th><th>' + esc(t.colStatus) + '</th><th class="right">' + esc(t.colLatency) + '</th><th class="center">' + esc(t.colReasoning) + '</th><th>' + esc(t.colDiag) + '</th></tr></thead>' +

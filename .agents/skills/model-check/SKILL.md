@@ -86,9 +86,9 @@ bash "<skill_dir>/scripts/model-check.sh" \
       "question": "请选择检测深度",
       "is_multi_select": false,
       "options": [
-        "(Recommended) 标准体检 standard — 协议/Harness 能力体检 + 四维真伪防降智 + 极限边界与长上下文 + 性能 + 稳定性 + 用量对账",
-        "快速冒烟 quick — 更快完成（含单图/基础能力与 16k 边界），适合多模型或全测",
-        "深度取证 deep — 最大采样、96k 超长上下文阶梯与更高并发稳定性压测",
+        "(Recommended) 标准体检 standard — Golden-12 五维权威基准（~1.5–3.5m）+ 协议/Harness + 四维真伪 + 边界 + 性能 + 稳定性 + 用量对账",
+        "快速冒烟 quick (fast) — Fast-6 极速核心体检（6 组 ~40s）+ 基础协议与 16k 边界，适合多模型或全测",
+        "深度取证 deep — Balanced-14 + Dynamic v4 完整 7 维（21 组 · 2 轮独立 Session）+ 96k 超长上下文与高并发压测",
         "仅测稳定性与并发压测 stability — 专注 SLA、429/5xx、并发退化、流式卡顿与切流"
       ]
     }
@@ -216,5 +216,5 @@ bash "<skill_dir>/scripts/model-check.sh" \
 1. 第一时间给出**两个可点击的本地报告链接**：
    - 离线交互式 HTML 报告：`[report-name.html](file:///absolute/path/to/report.html)`（顶部包含 Agent 深度问题诊断概要，支持多模型排序筛选、6 大交互标签页、明细折叠展开、中英文一键切换、深浅色主题切换）
    - A4 排版 PDF 报告：`[report-name.pdf](file:///absolute/path/to/report.pdf)`（AI 诊断概要、所有展开的标签页、折叠明细、防降智任务断言与探针细节均已完整铺开，匹配 A4 纸张分页打印与分享）
-2. 在回复中附上一张简明摘要表（模型 ID、综合评级、真实性结论、远端提示词注入判定、协议/Harness 兼容分、稳定性 SLA、TTFT/TPOT/TPS、总 Token 与估算费用）及最关键的根因分析与行动建议。
+2. 在回复中附上一张简明摘要表（模型 ID、综合评级、真实性结论、远端提示词注入判定、多 Session 降智概率、协议/Harness 兼容分、稳定性 SLA、TTFT/TPOT/TPS、总 Token 与估算费用）及最关键的根因分析与行动建议。
 3. **安全红线**：回复文本、日志摘录、诊断 JSON 及保存的报告路径中**绝对不要**出现完整明文 `api_key`。

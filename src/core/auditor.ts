@@ -28,6 +28,7 @@ import { runAuxiliaryProbes } from './protocol/auxiliary.js';
 import { runModelProtocolSuites } from './protocol/runner.js';
 import { analyzeProviderFingerprint } from './protocol/provider-fingerprint.js';
 import { runAuthenticityAudit } from './fingerprint/authenticity.js';
+import { defaultRoundsForPreset, taskCountForPreset } from './intelligence/anti-degradation.js';
 import { runPerformanceBenchmark } from './performance/benchmark.js';
 import { runStabilityAudit } from './stability/runner.js';
 import { runBoundarySuite } from './boundary/runner.js';
@@ -322,13 +323,17 @@ export async function runFullAudit(
     : 0;
   const contextTiers = defaultContextTiersForPreset(preset, config.boundary);
   const boundaryPlannedCount = modules.boundary ? contextTiers.length + (isHarness ? 2 : 3) : 0;
+  const antiDegradationRounds = Math.max(
+    1,
+    Math.min(10, Math.round(config.antiDegradationRounds ?? defaultRoundsForPreset(preset))),
+  );
 
   const perModelSteps =
     (modules.protocol ? (isHarness ? 6 : 22) : 0) +
     (modules.fingerprint ? 4 : 0) +
     (modules.tokenizer ? 3 : 0) +
     (modules.promptInjection ? (isHarness ? 1 : 4) : 0) +
-    (modules.antiDegradation ? (preset === 'quick' ? 3 : 5) : 0) +
+    (modules.antiDegradation ? antiDegradationRounds * taskCountForPreset(preset) : 0) +
     (modules.performance ? (config.benchmarkSamples ?? (preset === 'quick' ? 3 : preset === 'deep' ? 6 : 4)) : 0) +
     stabilityPlannedCount +
     boundaryPlannedCount;
@@ -511,7 +516,9 @@ export async function runFullAudit(
         runTokenizer: modules.tokenizer,
         runPromptInjection: modules.promptInjection,
         runAntiDegradation: modules.antiDegradation,
+        antiDegradationPreset: preset,
         quickAntiDegradation: preset === 'quick',
+        antiDegradationRounds,
         protocolForensics:
           protocolSurfacesResult?.forensics ??
           (harnessSuiteResult ? { reportedModelsObserved: harnessSuiteResult.observedModels } : undefined),

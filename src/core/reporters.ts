@@ -218,10 +218,29 @@ export function formatTerminalReport(report: AuditReport): string {
 
       if (a.antiDegradation) {
         const d = a.antiDegradation;
-        lines.push(`      防降智能力体检    : ${d.overallScore}/100 (通过 ${d.passedCount}/${d.totalCount})`);
+        const sCount = d.sessionCount ?? 1;
+        const suiteInfo = d.suiteName ? ` [${d.suiteName}]` : '';
+        const tierInfo = d.capabilityTier ? ` | 档位=${d.capabilityTier.toUpperCase()}` : '';
+        const probStr =
+          sCount > 1
+            ? ` | 独立 Session=${sCount} 轮, 降智概率=${d.degradationProbabilityPct}% (95% CI ${d.sessionDegradationCi95[0]}%–${d.sessionDegradationCi95[1]}%, 任务失效率 ${d.taskDegradationRatePct}%)${d.intermittentDegradationDetected ? ` ${ANSI.red}[间歇性降智!]${ANSI.reset}` : ''}`
+            : '';
+        lines.push(`      权威能力与防降智  : ${d.overallScore}/100 (通过 ${d.passedCount}/${d.totalCount})${tierInfo}${suiteInfo}${probStr}`);
+        if (d.pillarScores && d.pillarScores.length > 0) {
+          const pSummary = d.pillarScores.map((p) => `${p.label}:${p.score}(${p.weight}%)`).join(' | ');
+          lines.push(`      MECE 维度拆解     : ${pSummary}`);
+        }
+        if (d.sessions?.length > 1) {
+          const sSummary = d.sessions
+            .map((s) => `S${s.sessionIndex}:${s.score}${s.degraded ? '(!)' : ''}(${s.passedCount}/${s.totalCount})`)
+            .join(' | ');
+          lines.push(`      独立 Session 得分 : ${sSummary}`);
+        }
         for (const task of d.tasks) {
+          const sTag = task.sessionIndex ? `[S${task.sessionIndex}] ` : '';
+          const srcTag = task.sourceBenchmark ? ` [${task.sourceBenchmark}]` : '';
           lines.push(
-            `        - [${task.passed ? `${ANSI.green}PASS${ANSI.reset}` : `${ANSI.red}FAIL${ANSI.reset}`}] ${task.name}: ${task.score}/100 (${task.latencyMs}ms${task.reasoningObserved ? ', 含思考' : ''})`,
+            `        - [${task.passed ? `${ANSI.green}PASS${ANSI.reset}` : `${ANSI.red}FAIL${ANSI.reset}`}] ${sTag}${task.name}${srcTag}: ${task.score}/100 (${task.latencyMs}ms${task.reasoningObserved ? ', 含思考' : ''})`,
           );
         }
       }
@@ -476,12 +495,30 @@ function formatModelMarkdown(m: ModelAuditReport): string[] {
       md.push(`- **远端提示词注入检测**: \`${pi.verdict.toUpperCase()}\` (${pi.confidencePct}%) | 裸输入 \`${pi.bareInputTokens.join('/') || '-'}\` tok (估算注入 ~${pi.estimatedInjectedTokens ?? 0} tok) | 缓存侧信道 ${pi.unexpectedCacheReadTokens} tok | 幽灵工具 ${pi.phantomToolsDetected.length} | System 行为 \`${pi.userSystemPromptBehavior}\``);
     }
     if (a.antiDegradation) {
-      md.push(`- **防降智能力体检**: **${a.antiDegradation.overallScore}/100** (${a.antiDegradation.passedCount}/${a.antiDegradation.totalCount} passed)`);
+      const d = a.antiDegradation;
+      const sCount = d.sessionCount ?? 1;
+      const tierStr = d.capabilityTier ? ` | **档位**: \`${d.capabilityTier}\`` : '';
+      const suiteStr = d.suiteName ? ` | **套件**: ${d.suiteName}` : '';
+      md.push(
+        `- **权威能力分级与防降智评估**: **${d.overallScore}/100** (${d.passedCount}/${d.totalCount} passed)${tierStr}${suiteStr} | **独立 Session**: ${sCount} 轮 | **Session 降智概率**: **${d.degradationProbabilityPct ?? 0}%** (95% CI ${d.sessionDegradationCi95?.[0] ?? 0}%–${d.sessionDegradationCi95?.[1] ?? 0}%, 任务失效率 ${d.taskDegradationRatePct ?? 0}%)${d.intermittentDegradationDetected ? ' · 🚨 **检出间歇性降智**' : ''}`,
+      );
+      if (d.pillarScores && d.pillarScores.length > 0) {
+        md.push(
+          `  - MECE 能力维度: ${d.pillarScores.map((p) => `**${p.label}** ${p.score}/100 (权重 ${p.weight}%, ${p.source})`).join(' · ')}`,
+        );
+      }
+      if (d.sessions?.length > 1) {
+        md.push(
+          `  - 各轮得分: ${d.sessions.map((s) => `\`S${s.sessionIndex}\`: ${s.score}/100 (${s.passedCount}/${s.totalCount}${s.degraded ? ', 降智' : ''})`).join(' · ')}`,
+        );
+      }
       md.push('');
-      md.push(`| Task | Score | Status | Latency | Reasoning |`);
-      md.push(`| --- | ---: | :---: | ---: | :---: |`);
-      for (const task of a.antiDegradation.tasks) {
-        md.push(`| ${task.name} | ${task.score}/100 | ${task.passed ? 'PASS' : 'FAIL'} | ${task.latencyMs} ms | ${task.reasoningObserved ? 'Yes' : 'No'} |`);
+      md.push(`| Session | Task | Source | Score | Status | Latency | Reasoning |`);
+      md.push(`| :---: | --- | --- | ---: | :---: | ---: | :---: |`);
+      for (const task of d.tasks) {
+        md.push(
+          `| ${task.sessionIndex ? `S${task.sessionIndex}` : 'S1'} | ${task.name} | ${task.sourceBenchmark ?? '-'} | ${task.score}/100 | ${task.passed ? 'PASS' : 'FAIL'} | ${task.latencyMs} ms | ${task.reasoningObserved ? 'Yes' : 'No'} |`,
+        );
       }
     }
     if (a.warnings.length > 0) {

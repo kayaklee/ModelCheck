@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runFullAudit } from '../src/core/auditor.js';
 import { AuditStorage } from '../src/core/storage.js';
 import { formatHtmlReport, formatMarkdownReport, formatTerminalReport } from '../src/core/reporters.js';
+import { buildConstraintProblemForSession, buildTaskSpecsForSession } from '../src/core/intelligence/anti-degradation.js';
 import { executeInstrumentedRequest } from '../src/core/http-client.js';
 
 const MOCK_API_KEY = 'sk-test-secret-do-not-leak-987654321';
@@ -95,15 +96,60 @@ beforeAll(async () => {
 
     // Helper: smart answer for anti-degradation & protocol prompts
     const promptStr = JSON.stringify(body);
+    const extractUserText = () => {
+      if (Array.isArray(body.messages)) {
+        const lastUser = [...(body.messages as Record<string, unknown>[])].reverse().find((m) => m.role === 'user');
+        if (lastUser && typeof lastUser.content === 'string') return lastUser.content;
+      }
+      if (Array.isArray(body.input)) {
+        const lastUser = [...(body.input as Record<string, unknown>[])].reverse().find((m) => m.role === 'user');
+        if (lastUser && typeof lastUser.content === 'string') return lastUser.content;
+      }
+      return '';
+    };
+    const stripSessionHeader = (s: string) => s.replace(/^\[Independent Audit Session:[^\]]+\]\n/, '');
+
     const smartReply = () => {
-      if (promptStr.includes('J1=3, J2=4')) {
-        return JSON.stringify({ assignment: { J1: 'R3', J2: 'R1', J3: 'R3', J4: 'R2', J5: 'R2' }, total_cost: 31 });
+      const userText = extractUserText();
+      if (userText) {
+        const roundMatch = /Round #(\d+)/.exec(userText);
+        const sIdx = roundMatch ? Number.parseInt(roundMatch[1], 10) : 1;
+        const normalizedUser = stripSessionHeader(userText);
+        const quickSpecs = buildTaskSpecsForSession('zh', sIdx, `mock-s${sIdx}`, 'quick');
+        const matchedSpec = quickSpecs.find((sp) => stripSessionHeader(sp.prompt) === normalizedUser);
+        if (matchedSpec?.groundTruth) {
+          return JSON.stringify(matchedSpec.groundTruth);
+        }
+      }
+      if (promptStr.includes('scheduling optimization problem')) {
+        const roundMatch = /Round #(\d+)/.exec(promptStr);
+        const sIdx = roundMatch ? Number.parseInt(roundMatch[1], 10) : 1;
+        const cp = buildConstraintProblemForSession(sIdx);
+        return JSON.stringify({ assignment: cp.expected, total_cost: cp.optimalCost });
       }
       if (promptStr.includes('maxWindowAvg')) {
+        const arrMatch = /nums = \[([^\]]+)\],\s*k = (\d+)/.exec(promptStr);
+        if (arrMatch) {
+          const nums = arrMatch[1].split(',').map((s) => Number(s.trim()));
+          const k = Number(arrMatch[2]);
+          let sum = 0;
+          for (let i = 0; i < k; i++) sum += nums[i];
+          let best = sum;
+          for (let i = k; i < nums.length; i++) {
+            sum += nums[i] - nums[i - k];
+            if (sum > best) best = sum;
+          }
+          return JSON.stringify({ buggy_output: 0, fixed_output: best / k, bug_count: 2, correct_index_expr: 'i - k' });
+        }
         return JSON.stringify({ buggy_output: 0, fixed_output: -2.5, bug_count: 2, correct_index_expr: 'i - k' });
       }
-      if (promptStr.includes('total_chars') && promptStr.includes('forbidden') === false && promptStr.includes('NONE of the 5 words')) {
-        return JSON.stringify({ words: ['bird', 'club', 'frog', 'mint', 'wolf'], count: 5, total_chars: 20 });
+      if (promptStr.includes('total_chars') && promptStr.includes('NONE of the 5 words')) {
+        const pairMatch = /letter \\"([a-z])\\" or the letter \\"([a-z])\\"/.exec(promptStr);
+        const f1 = pairMatch?.[1] ?? 'e';
+        const f2 = pairMatch?.[2] ?? 'a';
+        const pool = ['bird', 'club', 'frog', 'mint', 'wolf', 'book', 'duck', 'film', 'gold', 'jump', 'lamp', 'milk', 'plum', 'rock', 'sync', 'myth', 'lynx', 'hull', 'dusk', 'gust', 'kilt', 'moss', 'twig', 'zinc'];
+        const chosen = pool.filter((w) => !w.includes(f1) && !w.includes(f2)).sort().slice(0, 5);
+        return JSON.stringify({ words: chosen, count: 5, total_chars: chosen.reduce((s, w) => s + w.length, 0) });
       }
       if (promptStr.includes('has_explicit_system_prompt')) {
         return JSON.stringify({
@@ -393,6 +439,7 @@ describe('End-to-end mock gateway audit, proxy buffering detection, storage, and
       apiKey: MOCK_API_KEY,
       models: ['claude-sonnet-5'],
       preset: 'quick',
+      antiDegradationRounds: 2,
       includeForensicProbes: true,
       includeCacheProbes: true,
       includeVisionProbes: true,
@@ -434,8 +481,19 @@ describe('End-to-end mock gateway audit, proxy buffering detection, storage, and
     expect(sigProbe?.status).toBe('pass');
     expect(m.authenticity?.forensics.signatureIntegrityStatus).toBe('pass');
 
-    // Verify Anti-Degradation deterministic grading hit 100/100 on mock exact answers
+    // Verify Multi-Session Anti-Degradation deterministic grading hit 100/100 across 2 independent sessions (Fast-6)
     expect(m.authenticity?.antiDegradation?.overallScore).toBe(100);
+    expect(m.authenticity?.antiDegradation?.presetUsed).toBe('quick');
+    expect(m.authenticity?.antiDegradation?.capabilityTier).toBe('frontier');
+    expect(m.authenticity?.antiDegradation?.pillarScores?.length).toBeGreaterThanOrEqual(4);
+    expect(m.authenticity?.antiDegradation?.sessionCount).toBe(2);
+    expect(m.authenticity?.antiDegradation?.totalCount).toBe(12); // 6 Fast-6 groups x 2 sessions
+    expect(m.authenticity?.antiDegradation?.degradationProbabilityPct).toBe(0);
+    expect(m.authenticity?.antiDegradation?.intermittentDegradationDetected).toBe(false);
+    expect(m.authenticity?.antiDegradation?.sessions.length).toBe(2);
+    expect(m.authenticity?.antiDegradation?.sessions[0].sessionId).not.toBe(
+      m.authenticity?.antiDegradation?.sessions[1].sessionId,
+    );
 
     // Verify Remote Prompt Injection Forensics passed cleanly on mock
     expect(m.authenticity?.promptInjection?.verdict).toBe('clean');

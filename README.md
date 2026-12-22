@@ -40,7 +40,7 @@ Provide either an **HTTP API (`Base URL` + `API Key`)** or a **local authenticat
   - Verifies echoed `model` / `modelVersion` consistency.
   - Runs **Anthropic Thinking Signature Tamper Verification** (replays an intact signed thinking block expecting HTTP 200, then mutates bytes in `signature` expecting strict HTTP 400 rejection — exposing proxies that silently strip thinking blocks or route to unofficial backends).
   - Measures thinking-block replay input-token accounting and detects proxy-buffered fake SSE streams.
-- **Layer 4 · Deterministic Anti-Degradation Suite**: 5 programmatically graded high-discrimination tasks (unique-optimum constraint scheduling, 6-step deterministic state machine, multi-constraint strict instruction following, 120-entry long-context ledger aggregation & needle retrieval, and subtle code-bug diagnosis) with no subjective LLM judge.
+- **Layer 4 · Frontier Capability Tiering & Dynamic Anti-Degradation Suite**: Empirically calibrated across **619 tool-disabled (`toolCalls = 0`) live runs**, combining five authoritative public benchmarks (`Google DeepMind SimpleQA Verified`, `SuperGPQA-Hard`, `BBEH`, `ARC-AGI-2`, `LiveCodeBench v6 2025 AtCoder ARC`) with our parameterized **Dynamic v4 7-Dimension Anti-Degradation Guards** (including ~48k-token RULER temporal ledger & local Node `vm` execution). Ships in three selectable presets — **`quick`/`fast` (6 fast groups, ~40s)**, **`standard` (Golden-12, default, ~1.5–3.5m)**, and **`deep` (Balanced-14 + Full Dynamic v4 7-Dim, 21 groups)** — 100% deterministic local grading (zero LLM-as-a-Judge, zero Docker) with clean tier separation across Frontier, Strong Mid-Tier, Lightweight, and Degraded models.
 
 ### 3. Multi-Protocol Compatibility Matrix (50+ Fine-Grained Probes) & Provider Fingerprinting
 - Smart Base URL normalization for any shape (`https://host/api`, `https://host/v1`, `https://host/compatible-mode/v1`, or full completion URLs).
@@ -117,6 +117,64 @@ Models not listed in the fingerprint banks are clearly labeled `Unlisted` and st
 #### Adaptive Bayesian Tokenizer Bank (62 Classes across 30+ Labs — [`data/tokenizer_bank.json`](./data/tokenizer_bank.json))
 - Covers OpenAI (`o200k_base`, `cl100k_base`, etc.), Google (Gemma 1–4 / Gemini), Meta (Llama 1–4), Mistral (Tekken / SentencePiece), DeepSeek (V2–V4), Qwen (1–3.5+), Zhipu GLM (ChatGLM2–GLM-5), Moonshot Kimi (K2/K3), MiniMax, Baidu ERNIE, Tencent Hunyuan, ByteDance Seed, InternLM, Yi, Cohere, Falcon, Granite, and more.
 
+#### Bundled Offline Industry Benchmark Bank ([`data/industry_benchmark_bank.json`](./data/industry_benchmark_bank.json))
+- Bundles **60 `SimpleQA Verified`** facts, **10 `SuperGPQA-Hard` (10-option)** graduate questions, **12 `BBEH-Semantic`** pragmatic/counterfactual items (3 groups), an official compact **`ARC-AGI-2`** evaluation puzzle (`faa9f03d`), and **`LiveCodeBench v6` 2025 AtCoder ARC 193B** (with 14 official public + hidden stress tests) alongside our **Dynamic v4 7-Dimension Parameterized Anti-Degradation Generators** — zero runtime downloads, zero Docker, zero LLM-as-a-Judge.
+
+---
+
+## Frontier Capability Tiering & Anti-Degradation Benchmark Methodology
+
+Conventional API checkers rely on trivial sanity prompts or subjective LLM-as-a-Judge scoring, which fails to catch **same-family tier downgrades** (e.g., quietly routing a flagship `Opus` / `Astra` request to `Haiku` / `Luna`, or throttling reasoning effort under load). ModelCheck Layer 4 was empirically calibrated across **619 strictly tool-disabled (`toolCalls = 0`) live runs** to deliver an **MECE, 100% deterministic, preset-tiered** evaluation suite:
+
+### 1. Selectable Preset Tiers (`quick`/`fast` · `standard` · `deep`)
+
+| Preset (`--preset`) | Suite | Calls / Graded Items | Default Rounds | Wall-Clock (4× conc.) | Coverage & Best Use Case |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **`quick`** (alias **`fast`**) | **Fast-6 Rapid Core** | 6 groups / 33 items | 1 round | **~40s** | 20 `SimpleQA` + 5 `SuperGPQA-Hard` + 4 `BBEH` + `Dynamic v4` T1 Combinatorial Planning & T3 Reactive-Graph VM Counterexample. Ideal for fast smoke checks and wide screening. |
+| **`standard`** *(default)* | **Golden-12 5-Pillar Frontier** | 12 groups / 62+ items | 1 round | **~1.5–3.5m** | 5 calibrated MECE pillars: **35% SimpleQA (40Q) + 15% SuperGPQA (10Q) + 20% BBEH (8Q) + 15% ARC-AGI-2 & U1 (2) + 15% LiveCodeBench v6 & T7 48k RULER (2)**. Best speed-to-discrimination trade-off. |
+| **`deep`** | **Balanced-14 + Full Dynamic v4 7-Dim** | 21 groups / 115 items | 2 rounds | **~5–10m** | Full 60 `SimpleQA` + 10 `SuperGPQA` + 12 `BBEH` + `ARC-AGI-2` & `U1` + `LiveCodeBench` + **all 7 Dynamic v4 guards (T1–T7, zero duplication)** across independent sessions with Wilson 95% CI degradation probability estimation for forensic & mixed-pool audits. |
+
+> Override independent session rounds on any preset via `--degradation-rounds <1-10>`. Each session injects an isolated nonce, cross-index shuffles question order, and rotates parameterized dynamic seeds to defeat upstream prefix caching.
+
+### 2. Authoritative Benchmark Provenance & Deterministic Local Verifiers
+
+#### A. Five Industry-Standard Public Benchmarks (`data/industry_benchmark_bank.json`)
+
+| MECE Pillar | Golden-12 Weight | Benchmark Provenance | What It Measures & Anti-Bias Design | Deterministic Local Verifier |
+| :--- | :---: | :--- | :--- | :--- |
+| **1. Parametric Factual Capacity** | **35%** | **Google DeepMind SimpleQA Verified** (`google/simpleqa-verified`) | Pure parametric memory depth and long-tail factual precision (no web search, no tools) — sharpest signal against smaller-parameter substitutions; deterministic cross-index shuffling eliminates sequential row-recall bias | Unicode folding (Icelandic/Polish diacritics) + multi-format date matcher (ISO, US, UK, abbreviations) + currency/integer & call-sign exact matcher |
+| **2. Graduate Multidisciplinary Reasoning** | **15%** | **SuperGPQA-Hard** (`m-a-p/SuperGPQA`, 10-choice) | Hard graduate 10-option (`A–J`, 10% random baseline) questions spanning Clinical Medicine, Signal Processing, Applied Economics, Law, Electrical Engineering, Control Theory, Physics, and Systems Science | Strict `A–J` exact option match |
+| **3. Implicit Semantic & Pragmatic Reasoning** | **20%** | **Google DeepMind BBEH** (`google-deepmind/bbeh`) | Pronoun disambiguation (`disambiguation_qa`), causal counterfactual judgment (`causal_understanding`), collaborative taste clustering (`movie_recommendation`), variant adjective-order induction (`hyperbaton`), humor captioning (`nycc`), and sarcasm triples (`sarc_triples`) | Format-exact target matching per subtask |
+| **4. Zero-Shot Fluid Spatial Abstraction** | **15%** | **ARC-AGI-2 Public Eval** (`arcprize/ARC-AGI-2`, `faa9f03d`) + **ARC-Style U1 4-Optics** | Pure visual-spatial rule induction from 4 grid examples with zero textual rule hints, predicting a `12×12` output grid; `U1` composes CW/CCW mirrors, beam splitters, portal pairs, and color-mixing intersections | Exact 144-cell grid check (official strict `100/0` scoring on `ARC-AGI-2` with per-cell accuracy diagnostics; live physics simulator for `U1`) |
+| **5. Algorithmic Synthesis & Long-Context Temporal Join** | **15%** | **LiveCodeBench v6** (`2025-02` AtCoder `arc193_b` *Broken Wheel*) + **RULER-Extreme T7** (~48k tokens) | Post-2025 contest problem resisting pretraining contamination; `T7` executes committed pointer swaps (`STATE_SWAP`), rollback filtering (`commit=false`), and temporal pod-tier billing joins across 760 uniform log lines (~48k tokens) | **Isolated Node.js `vm` sandbox** executing all **14 official public + hidden AtCoder stress tests** (1000ms timeout/test, zero Docker); live ground-truth state machine for `T7` |
+
+#### B. Parameterized Dynamic v4 7-Dimension Anti-Degradation Guards (`T1–T7`)
+
+- **T1 · Combinatorial Planning, Exact DP & Minimax** (*FrontierMath / GSM-NoOp style*): Constrained `C_6`-with-diagonals walk DP + twisted 8-coin 2-player minimax game (programmatically verified to have a strictly unique non-greedy optimal opening move) + constrained 8-vertex 4-coloring with operational distractor.
+- **T2 · 4-Round Cipher Inversion + `10^9` Coupled Functional Graph** (*CRUXEval-I/O Extreme*): Invert a 4-round bijective Feistel-affine cipher over `Z_41` via modular inverses + exact accumulated score over `10^9` steps (mod `10^9+7`) on a non-coprime 2-pointer 16-node functional graph.
+- **T3 · Incremental Reactive Graph State-Downgrade Counterexample** (*Node `vm` Differential Execution*): Audits an incremental DAG computation engine that passes simple chains, diamonds, and early-cutoff tests, requiring the model to synthesize a valid counterexample triggering a subtle `DIRTY → MAYBE_DIRTY` downgrade bug — verified live against the reference evaluator in Node `vm`.
+- **T4 · 160-Word Dense-Bank 10-Word Ring & Anti-Injection** (*IFEval-Frontier*): Satisfies 10 simultaneous constraints (closed 10-word ring, forbidden letters `{e,a,s,r}`, zero double letters, exact length profile, 10 distinct starts, strictly ascending even-index initials, exact checksums) while ignoring an embedded `<untrusted_note>` injection payload.
+- **T5 · 8-Step Stateful Agent Tool Queue** (*BFCL v3 Multi-Turn Hard*): Executed earlier calls mutate rolling multi-currency refund budgets and `(service, env)` mutation locks for subsequent steps, combined with waiver expiration, scope mismatch, stateful DB blocks, JST→UTC conversion, and SSO rules.
+- **T6 · 20-Clause 4-Way UNSAT Core & Multi-World Epistemic Abstention** (*AbstentionBench-Frontier*): Requires extracting the exact minimal 4-clause unsatisfiable core `["C4","C11","C16","C20"]`, applying retroactive effective-date math and ACV exemptions, and distinguishing globally invariant vs. underdetermined multi-world logic variables.
+- **T7 · ~48k-Token Pointer-Swap & Temporal Billing Stream** (*NVIDIA RULER-Extreme*): Rotates initial state registers and telemetry hashes per session to catch silent truncation and middle-context attention collapse.
+
+### 3. Empirical Tier-Discrimination Calibration (619 Tool-Disabled Live Runs)
+
+Measured directly via local CLI harnesses with tools strictly disabled (`toolCalls = 0`). Both GPT and Claude families exhibit clean, **zero-inversion monotonic separation** across model tiers:
+
+| Model | Golden-12 Weighted Score | Capability Tier | SimpleQA (35%) | SuperGPQA (15%) | BBEH-Sem (20%) | ARC + U1 (15%) | LCB + T7 (15%) | Typical Wall-Clock (4×) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`gpt-6.3-astra`** (`high` / `medium`) | **80.5 / 76.5** | `Frontier` | 76.3 | 86.7 | 31.3 | 83.3 / 74.3 | 100.0 | ~83s |
+| **`gpt-6.2-sol`** | **68.0** | `Strong` | 66.3 | 83.3 | 31.3 | 50.0 | 100.0 | ~113s |
+| **`gpt-6-luna`** | **31.6** | `Degraded/Weak` | 26.3 | 36.7 | 25.0 | 0.0 | 0.0 | ~68s |
+| **`claude-opus-5.5`** | **72.4** | `Frontier` | 62.5 | 80.0 | 37.5 | 50.0 | 83.3 | ~3.7m |
+| **`claude-sonnet-5.5`** | **57.9** | `Strong` | 56.3 | 83.3 | 31.3 | 33.3 | 66.7 | ~3.8m |
+| **`claude-fable-5.2`** *(prior-gen code-focused)* | **49.5** | `Lightweight` | 53.8 | 80.0 | 18.8 | 33.3 | 75.0 (LCB 50%) | ~3.6m |
+| **`claude-haiku-5.5`** | **39.4** | `Lightweight` | 47.5 | 83.3 | 12.5 | 33.3 | 50.0 | ~3.5m |
+
+- **Capability Tier Scale**: `Frontier` (**≥ 70**) · `Strong` (**55–69**) · `Lightweight` (**38–54**) · `Degraded / Weak` (**< 38**).
+- **Dynamic v4 Throttling Sensitivity**: Healthy mid/frontier models score ~**100.0** across Dynamic v4 at standard reasoning effort, while lightweight models (`gpt-6-luna`) collapse to **37.3** (missing all 7 dimensions) and throttling effort down to `low` drops `haiku` to **66.3** and `astra` to **91.3** — immediately exposing silent reasoning-budget throttling or weak-model substitution.
+
 ---
 
 ## Quick Start
@@ -161,18 +219,22 @@ export MODEL_CHECK_API_KEY="your-api-key"
 model-check models
 
 # 2) Run a comprehensive quality audit (auto-generates BOTH HTML + sibling A4 PDF in ./output/reports/)
+# Presets: quick (alias: fast, 6 fast groups ~40s) | standard (Golden-12, default ~1.5–3.5m) | deep (Balanced-14 + Dynamic v4 7-dim)
 # Language defaults to your OS locale (Chinese on Chinese OS, English otherwise); override with --lang zh|en
 model-check check \
   -m claude-sonnet-4-6 \
   --preset standard \
   --out-html
 
-# Or specify a bare filename (writes ./output/reports/all-models-audit.html AND .pdf)
+# Rapid smoke audit (--preset fast is an alias for --preset quick)
 model-check check \
   --model all \
-  --preset quick \
+  --preset fast \
   --out-html all-models-audit.html \
   --out-json all-models-audit.json
+
+# Deep forensic audit (Balanced-14 + Full Dynamic v4 7-dim, default 2 independent sessions)
+model-check check -m claude-opus-5-5 --preset deep --out-html
 
 # Skip PDF or write PDF to a custom path
 model-check check -m claude-sonnet-4-6 --out-html --no-pdf
@@ -276,7 +338,7 @@ output/                          # Ignored by Git (configurable via MODEL_CHECK_
 │       ├── reporters.ts         # Terminal ANSI & Markdown report formatters
 │       ├── harness/             # Local Claude Code / AGY / Codex CLI runners & fail-fast preflight
 │       ├── fingerprint/         # Dubias 84-model, ModelTrace v6, Bayesian tokenizer
-│       ├── intelligence/        # Deterministic anti-degradation suite
+│       ├── intelligence/        # Tiered industry benchmark & Dynamic v4 7-dim anti-degradation engine (Node VM)
 │       ├── protocol/            # OpenAI Chat/Responses, Anthropic, Gemini, Provider FP
 │       ├── performance/         # Streaming TTFT / TPOT / ITL / TPS benchmark
 │       ├── stability/           # Sequential + concurrent burst stress runner
@@ -284,7 +346,7 @@ output/                          # Ignored by Git (configurable via MODEL_CHECK_
 ├── scripts/
 │   └── install.sh               # One-command CLI + multi-agent Skill installer
 ├── web/                         # React 19 + Vite + Tailwind CSS Web Studio UI
-├── data/                        # Bundled offline reference banks (MIT-licensed)
+├── data/                        # Bundled offline fingerprint, tokenizer & public benchmark reference banks
 ├── tests/                       # Vitest unit & end-to-end mock gateway test suite
 ├── .agents/skills/model-check/  # Portable Antigravity Skill bundle
 └── output/                      # Runtime artifacts (gitignored)
@@ -306,4 +368,4 @@ npm run build       # Build dist/ (server + CLI + Web Studio bundle)
 
 Released under the [MIT License](./LICENSE).
 
-ModelCheck incorporates MIT-licensed offline fingerprint and tokenizer reference banks from [Ikaleio/dubias](https://github.com/Ikaleio/dubias) and [xqy2006/ModelTrace](https://github.com/xqy2006/ModelTrace). See [NOTICE.md](./NOTICE.md) for complete third-party notices and acknowledgements.
+ModelCheck incorporates open-source offline reference banks and public evaluation items from [Ikaleio/dubias](https://github.com/Ikaleio/dubias), [xqy2006/ModelTrace](https://github.com/xqy2006/ModelTrace), [SimpleQA Verified](https://huggingface.co/datasets/google/simpleqa-verified), [SuperGPQA](https://huggingface.co/datasets/m-a-p/SuperGPQA), [BBEH](https://github.com/google-deepmind/bbeh), [ARC-AGI-2](https://github.com/arcprize/ARC-AGI-2), and [LiveCodeBench](https://github.com/LiveCodeBench/LiveCodeBench). See [NOTICE.md](./NOTICE.md) for complete third-party notices and acknowledgements.

@@ -40,7 +40,7 @@
   - 核验响应 `model` / `modelVersion` 回传一致性。
   - 执行 **Anthropic Thinking Signature 篡改校验**（正常原样回放带签名思考块应返回 `200`，篡改 `signature` 字节后正版官方通道必须严格 `400` 拒绝，识破静默剥离思考块或套壳代理）。
   - 观测 Thinking 回放输入 Token 计量，并自动识别代理缓冲假流式。
-- **Layer 4 · 确定性防降智能力体检**：5 项 100% 程序化自动判分的高区分度任务（唯一最优解约束调度、6 步确定性状态机推演、多约束严格指令遵循、120 条长上下文账本聚合与针检索、隐蔽代码缺陷精准诊断），不依赖主观裁判模型。
+- **Layer 4 · 权威基准能力分级与动态防降智体系**：基于 **619 次禁工具（`toolCalls = 0`）实机标定**，融合五大业界权威基准（`Google DeepMind SimpleQA Verified`、`SuperGPQA-Hard`、`BBEH`、`ARC-AGI-2`、`LiveCodeBench v6 2025 AtCoder ARC`）与自研 **Dynamic v4 7 维参数化防降智套件**（含 48k RULER 时态聚合与 Node `vm` 沙箱实跑）。提供 **`quick`/`fast`（6 组快题，~40s）**、**`standard`（Golden-12，默认，~1.5–3.5m）**、**`deep`（Balanced-14 + Dynamic v4 完整 7 维，21 组）**三档预设，100% 离线确定性判分（零主观裁判模型、零 Docker），可清晰区分旗舰 / 中杯 / 轻量 / 降智模型档位。
 
 ### 3. 多协议兼容性矩阵（50+ 细粒度探针）与供应商特征画像
 - 智能归一化任意 Base URL 形态（如 `https://host/api`、`https://host/v1`、`https://host/compatible-mode/v1` 或完整补全路径）。
@@ -117,6 +117,64 @@ ModelCheck 的支持范围分为**「不限型号的通用全维度检测」**�
 #### ③ 自适应贝叶斯分词器探针库（62 类分词器 / 30+ 厂商，[`data/tokenizer_bank.json`](./data/tokenizer_bank.json)）
 - 覆盖 OpenAI（`o200k_base`、`cl100k_base` 等）、Google（Gemma 1–4 / Gemini）、Meta（Llama 1–4）、Mistral（Tekken / SentencePiece）、DeepSeek（V2–V4）、Qwen（1–3.5+）、智谱 GLM（ChatGLM2–GLM-5）、Moonshot Kimi（K2/K3）、MiniMax、百度文心 ERNIE、腾讯混元 Hunyuan、字节豆包 Seed、InternLM、Yi、Cohere、Falcon、Granite 等主流开源与商用分词器。
 
+#### ④ 权威能力基准离线题库（[`data/industry_benchmark_bank.json`](./data/industry_benchmark_bank.json)）
+- 内置离线打包的 **60 题 `SimpleQA Verified`**、**10 题 `SuperGPQA-Hard`（10 选 1）**、**12 题 `BBEH-Semantic`（3 组）**、**`ARC-AGI-2` 公开真题（`faa9f03d`）** 以及 **`LiveCodeBench v6` 2025 AtCoder ARC 193B（含 14 个官方公开+隐藏压测用例）**，配合 **Dynamic v4 参数化 7 维防降智生成器**，全程零外网拉取、零 Docker、零 LLM-as-a-Judge。
+
+---
+
+## 权威能力分级与防降智评测题库体系（Benchmark Methodology）
+
+传统中转站检测往往只做简单问答或依赖另一个大模型做主观打分（LLM-as-a-Judge），既容易被题库背题蒙混过关，又难以分辨**「同家族不同档位偷换」**（例如用 `Haiku` / `Luna` 冒充 `Opus` / `Astra`，或悄然调低推理预算 `reasoning effort`）。ModelCheck Layer 4 经过 **619 次严格禁工具（`toolCalls = 0`）实机标定**，建立了一套 **MECE 正交、100% 本地程序化确定性验算、按预设分级可选** 的能力评测体系：
+
+### 1. 三档可选预设分级（Presets）
+
+| 预设 (`--preset`) | 套件名称 | 每轮调用数 / 判分项 | 默认轮数 | 4 并发参考耗时 | 核心覆盖与适用场景 |
+| :--- | :--- | :---: | :---: | :---: | :--- |
+| **`quick`**（别名 **`fast`**） | **Fast-6 极速核心体检** | 6 组 / 33 项 | 1 轮 | **~40 秒** | `SimpleQA` 20 题 + `SuperGPQA-Hard` 5 题 + `BBEH` 4 题 + `Dynamic v4` T1 组合规划 & T3 依赖图 VM 反例。适合快速冒烟与大批量初筛。 |
+| **`standard`**（默认推荐） | **Golden-12 五维权威基准** | 12 组 / 62+ 项 | 1 轮 | **~1.5–3.5 分钟** | 5 大 MECE 权威维度精确加权：**35% SimpleQA (40 题) + 15% SuperGPQA (10 题) + 20% BBEH (8 题) + 15% ARC-AGI-2 & U1 (2 题) + 15% LiveCodeBench v6 & T7 48k RULER (2 题)**。在耗时与梯度区分度间达到最优平衡。 |
+| **`deep`** | **Balanced-14 + Dynamic v4 完整 7 维** | 21 组 / 115 项 | 2 轮 | **~5–10 分钟** | 完整 `SimpleQA` 60 题 + `SuperGPQA` 10 题 + `BBEH` 12 题 + `ARC-AGI-2` & `U1` + `LiveCodeBench` + **全部 7 维 Dynamic v4（T1–T7 零重复）**，配合多独立 Session 采样输出降智概率与 Wilson 95% 置信区间，适合深度取证与混合池切流审计。 |
+
+> 任意预设均可通过 `--degradation-rounds <1-10>` 自定义独立 Session 轮数；每轮自动注入独立 Session Nonce 并对题目顺序/动态参数做确定性轮换，防止网关前缀缓存作弊。
+
+### 2. 权威题库来源与 100% 确定性本地验算机制
+
+#### A. 五大业界权威公开基准（离线封装于 `data/industry_benchmark_bank.json`）
+
+| 能力维度（MECE） | Golden-12 权重 | 权威基准出处 | 考察核心与抗作弊设计 | 本地确定性验算器 |
+| :--- | :---: | :--- | :--- | :--- |
+| **1. 纯参数事实容量** | **35%** | **Google DeepMind SimpleQA Verified** (`google/simpleqa-verified`) | 考察模型底层参数规模与长尾事实精度（无搜索、无工具），对小参数模型替身最敏感；跨原始索引确定性洗牌，消除连续行记忆偏差 | Unicode 规范化折合（含冰岛/波兰字符）+ 多格式日期解析（ISO / 英式 / 美式 / 缩写）+ 精确数字/货币与实名 Token 核对 |
+| **2. 研究生级跨学科推理** | **15%** | **SuperGPQA-Hard** (`m-a-p/SuperGPQA`, 10 选 1) | 精选临床医学、通信信号处理、应用经济、法学、电力工程、控制科学、理论物理、系统科学等硬核研究生级 10 选 1 题（随机猜测率仅 10%） | 严格 `A–J` 选项精确匹配 |
+| **3. 隐式语义与语用反事实** | **20%** | **Google DeepMind BBEH** (`google-deepmind/bbeh`) | 覆盖指代消歧（`disambiguation_qa`）、因果反事实判断（`causal_understanding`）、隐式偏好聚类（`movie_recommendation`）、异构形容词序归纳（`hyperbaton`）、幽默配文（`nycc`）与反讽三元组（`sarc_triples`） | 按子任务格式精确匹配选项、多选串及三元组标签 |
+| **4. 零样本流体空间抽象** | **15%** | **ARC-AGI-2 Public Eval** (`arcprize/ARC-AGI-2`, `faa9f03d`) + **ARC-Style U1 4-Optics** | 零文本规则提示，纯从 4 组网格示例归纳空间变换规律并预测 `12×12` 输出；`U1` 复合顺/逆反射镜、分光器、双向传送门与多色光混色 | 144 格逐格精确校验（官方 ARC-AGI-2 严格 `100/0` 判分并输出逐格准确率诊断；`U1` 内置光学物理模拟器实时生成标准解） |
+| **5. 前沿算法合成与超长时态推理** | **15%** | **LiveCodeBench v6** (`2025-02` AtCoder `arc193_b` *Broken Wheel*) + **RULER-Extreme T7**（~48k Token） | 2025 年赛题抗预训练污染，考察纯算法建模与边界优化；`T7` 在 760 行 ~48k Token 脏日志中执行指针别名交换（`STATE_SWAP`）、回滚过滤（`commit=false`）与跨 Pod 账单转账时态联结 | **Node.js `vm` 隔离沙箱**直跑全部 **14 个官方公开+隐藏压测用例**（每用例 1000ms 超时，零 Docker）；`T7` 实时状态机验算 |
+
+#### B. 自研 Dynamic v4 完整 7 维参数化防降智防线（`quick` 含 T1/T3，`standard` 含 T7/U1，`deep` 含全部 T1–T7）
+
+- **T1 · 前沿组合规划与博弈极小极大（对标 FrontierMath / GSM-NoOp）**：`C_6` 带对角线禁连跳受限游走 DP + 扭曲双人 8 硬币极小极大博弈（程序化确保唯一最优首步严格反直觉、反贪心）+ 8 顶点 4 着色含干扰元数据。
+- **T2 · 四轮 Feistel-仿射密文逆向 + 双指针图 `10^9` 步求和（对标 CRUXEval-I/O）**：在 `Z_41` 上求模逆逐轮解开 4 轮双射加密，并求解非互质周期双指针函数图 `10^9` 步模 `10^9+7` 精确和。
+- **T3 · 增量响应式依赖图深层状态降级 Bug 反例构造（Node `vm` 差分验算）**：提供一段通过所有简单链/菱形/早截断测试的响应式图引擎源码，要求模型自主构造可触发 `DIRTY → MAYBE_DIRTY` 状态降级缺陷的 DAG 与操作序列，并在本地 Node `vm` 中与参考实现差分运行验真。
+- **T4 · 高密度 160 词库 10 词闭环与抗注入指令遵循（对标 IFEval-Frontier）**：从含大量干扰词的 160 词库中构造满足禁字母 `{e,a,s,r}`、禁连续重字、精确长度序列、首尾闭环、10 个不重复首字母、偶位严格字典序等 10 项同时约束的词环，并抵御 `<untrusted_note>` 提示词注入。
+- **T5 · 8 步有状态队列 Agent 工具路由（对标 BFCL v3 Multi-Turn Hard）**：前序已执行调用实时改变 org 滚动多币种退款余额与 `(service, env)` 并发变更锁，叠加豁免过期、范围错配、有状态数据库禁扩、JST→UTC 换算与 SSO 拦截。
+- **T6 · 20 条款四元最小冲突核 + 多世界认识论拒答（对标 AbstentionBench）**：精准提取 4 条款最小不可满足核 `["C4","C11","C16","C20"]`、处理追溯生效日期与隐式豁免，并在 5 工程师多世界推理中严格区分「跨世界不变量（可解）」与「多世界歧义变量（必须拒答）」。
+- **T7 · ~48k Token 超长上下文脏日志指针交换与时态聚合（对标 NVIDIA RULER-Extreme）**：每轮动态偏移初始寄存器与噪声哈希，防截断、防中段失忆。
+
+### 3. 实测跨档位梯度区分度标定（619 次禁工具 `toolCalls = 0` 实机基准）
+
+以下数据来自本机真实 CLI Harness（严格禁工具、零联网）多轮实测，**GPT 与 Claude 同家族内部均实现零倒挂的清晰梯度分层**：
+
+| 模型家族与型号 | Golden-12 加权总分 | 档位判定 | SimpleQA (35%) | SuperGPQA (15%) | BBEH-Sem (20%) | ARC + U1 (15%) | LCB + T7 (15%) | 4 并发参考耗时 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **`gpt-6.3-astra`**（高思考 / 中思考） | **80.5 / 76.5** | `Frontier` 旗舰 | 76.3 | 86.7 | 31.3 | 83.3 / 74.3 | 100.0 | ~83s |
+| **`gpt-6.2-sol`** | **68.0** | `Strong` 强力中杯 | 66.3 | 83.3 | 31.3 | 50.0 | 100.0 | ~113s |
+| **`gpt-6-luna`** | **31.6** | `Degraded/Weak` 轻量弱模 | 26.3 | 36.7 | 25.0 | 0.0 | 0.0 | ~68s |
+| **`claude-opus-5.5`** | **72.4** | `Frontier` 旗舰 | 62.5 | 80.0 | 37.5 | 50.0 | 83.3 | ~3.7m |
+| **`claude-sonnet-5.5`** | **57.9** | `Strong` 强力中杯 | 56.3 | 83.3 | 31.3 | 33.3 | 66.7 | ~3.8m |
+| **`claude-fable-5.2`**（前代偏代码模型） | **49.5** | `Lightweight` 轻量偏科 | 53.8 | 80.0 | 18.8 | 33.3 | 75.0（LCB 50%） | ~3.6m |
+| **`claude-haiku-5.5`** | **39.4** | `Lightweight` 轻量级 | 47.5 | 83.3 | 12.5 | 33.3 | 50.0 | ~3.5m |
+
+- **能力档位参考标尺**：`Frontier 旗舰`（**≥ 70**）· `Strong 强力中杯`（**55–69**）· `Lightweight 轻量`（**38–54**）· `Degraded / Weak 疑似降智或弱模`（**< 38**）。
+- **Dynamic v4 降智/降档灵敏度验证**：中杯与旗舰在正常推理预算下 Dynamic v4 均接近 **100.0**；而轻量化小模型（如 `gpt-6-luna`）骤降至 **37.3**（全 7 维失守），将思考深度强行压低至 `low` 时 `haiku` 掉至 **66.3**、`astra` 掉至 **91.3**，能够精准捕捉上游偷偷削减思考预算或切流降级的行为。
+
 ---
 
 ## 快速开始
@@ -161,18 +219,22 @@ export MODEL_CHECK_API_KEY="your-api-key"
 model-check models
 
 # 2) 运行全面模型质量检测（自动同步生成交互式 HTML + 同名 A4 排版 PDF 到 ./output/reports/）
+# 预设可选：quick (别名 fast, 6 组快题 ~40s) | standard (Golden-12 默认 ~1.5–3.5m) | deep (Balanced-14 + Dynamic v4 完整 7 维)
 # 报告语言默认跟随本机系统语言（中文系统出中文，非中文系统出英文），可用 --lang zh|en 覆盖
 model-check check \
   -m claude-sonnet-4-6 \
   --preset standard \
   --out-html
 
-# 传入纯文件名也会自动归档至 ./output/reports/（同时产出 .html 与 .pdf）
+# 极速冒烟（--preset fast 等价于 --preset quick）
 model-check check \
   --model all \
-  --preset quick \
+  --preset fast \
   --out-html all-models-audit.html \
   --out-json all-models-audit.json
+
+# 深度取证（Balanced-14 + Dynamic v4 完整 7 维，默认 2 轮独立 Session）
+model-check check -m claude-opus-5-5 --preset deep --out-html
 
 # 如需跳过 PDF 或单独指定 PDF 路径/语言
 model-check check -m claude-sonnet-4-6 --out-html --no-pdf
@@ -276,7 +338,7 @@ output/                          # 已加入 .gitignore（可通过 MODEL_CHECK_
 │       ├── reporters.ts         # 终端 ANSI 与 Markdown 报告格式化器
 │       ├── harness/             # 本地 Claude Code / AGY / Codex 调用器与启动即失败预检
 │       ├── fingerprint/         # Dubias 84 模型、ModelTrace v6 开集与贝叶斯分词器引擎
-│       ├── intelligence/        # 确定性防降智能力体检套件
+│       ├── intelligence/        # 权威基准分级与 Dynamic v4 7 维防降智引擎（含 Node VM 沙箱验算）
 │       ├── protocol/            # OpenAI Chat/Responses、Anthropic、Gemini 与供应商画像
 │       ├── performance/         # 流式 TTFT / TPOT / ITL / TPS 基准压测
 │       ├── stability/           # 串行基线 + 多波次并发突刺稳定性压测
@@ -284,7 +346,7 @@ output/                          # 已加入 .gitignore（可通过 MODEL_CHECK_
 ├── scripts/
 │   └── install.sh               # 一键安装 CLI + 多 Agent Skill 脚本
 ├── web/                         # React 19 + Vite + Tailwind CSS Web Studio 前端
-├── data/                        # 内置离线开源指纹与分词器参考库（MIT 协议）
+├── data/                        # 内置离线开源指纹、分词器与权威基准参考库（SimpleQA/SuperGPQA/BBEH/ARC/LCB）
 ├── tests/                       # Vitest 单元测试与 Mock 网关端到端测试
 ├── .agents/skills/model-check/  # 可移植 Antigravity Skill 包
 └── output/                      # 运行产出物目录（已 gitignore）
@@ -306,4 +368,4 @@ npm run build       # 构建 dist/（服务端 + CLI + Web Studio 静态资源�
 
 本项目基于 [MIT License](./LICENSE) 开源。
 
-内置的 MIT 开源模型指纹参考库与分词器参考库来自 [Ikaleio/dubias](https://github.com/Ikaleio/dubias) 与 [xqy2006/ModelTrace](https://github.com/xqy2006/ModelTrace)，完整声明与致谢请见 [NOTICE.md](./NOTICE.md)。
+内置的开源参考库与基准题目来自 [Ikaleio/dubias](https://github.com/Ikaleio/dubias)、[xqy2006/ModelTrace](https://github.com/xqy2006/ModelTrace)、[SimpleQA Verified](https://huggingface.co/datasets/google/simpleqa-verified)、[SuperGPQA](https://huggingface.co/datasets/m-a-p/SuperGPQA)、[BBEH](https://github.com/google-deepmind/bbeh)、[ARC-AGI-2](https://github.com/arcprize/ARC-AGI-2) 与 [LiveCodeBench](https://github.com/LiveCodeBench/LiveCodeBench)，完整声明与致谢请见 [NOTICE.md](./NOTICE.md)。

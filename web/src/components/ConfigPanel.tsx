@@ -89,6 +89,7 @@ export function ConfigPanel(props: ConfigPanelProps) {
   const [includeVision, setIncludeVision] = useState(true);
   const [includeForensics, setIncludeForensics] = useState(true);
   const [benchmarkSamples, setBenchmarkSamples] = useState(4);
+  const [antiDegradationRounds, setAntiDegradationRounds] = useState(1);
   const [stabilityConcurrency, setStabilityConcurrency] = useState(3);
   const [stabilityWaves, setStabilityWaves] = useState(2);
 
@@ -99,6 +100,7 @@ export function ConfigPanel(props: ConfigPanelProps) {
       setIncludeCache(false);
       setIncludeVision(true);
       setBenchmarkSamples(3);
+      setAntiDegradationRounds(1);
       setStabilityConcurrency(3);
       setStabilityWaves(1);
     } else if (p === 'standard') {
@@ -107,6 +109,7 @@ export function ConfigPanel(props: ConfigPanelProps) {
       setIncludeVision(true);
       setIncludeForensics(true);
       setBenchmarkSamples(4);
+      setAntiDegradationRounds(1);
       setStabilityConcurrency(3);
       setStabilityWaves(2);
     } else {
@@ -115,6 +118,7 @@ export function ConfigPanel(props: ConfigPanelProps) {
       setIncludeVision(true);
       setIncludeForensics(true);
       setBenchmarkSamples(6);
+      setAntiDegradationRounds(2);
       setStabilityConcurrency(4);
       setStabilityWaves(3);
     }
@@ -166,6 +170,7 @@ export function ConfigPanel(props: ConfigPanelProps) {
       models: models.length > 0 ? models : undefined,
       preset,
       benchmarkSamples,
+      antiDegradationRounds,
       stability: {
         concurrency: stabilityConcurrency,
         burstWaves: stabilityWaves,
@@ -497,7 +502,7 @@ export function ConfigPanel(props: ConfigPanelProps) {
                       preset === p ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {p === 'quick' ? '快速冒烟' : p === 'standard' ? '标准体检 (推荐)' : '深度取证'}
+                    {p === 'quick' ? '快速冒烟 (Fast-6)' : p === 'standard' ? '标准体检 (Golden-12 · 推荐)' : '深度取证 (Balanced-14 + v4 7维)'}
                   </button>
                 ))}
               </div>
@@ -559,7 +564,7 @@ export function ConfigPanel(props: ConfigPanelProps) {
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={modDegradation} onChange={(e) => setModDegradation(e.target.checked)} />
-                  防降智能力体检 (约束优化/状态机/长文/排错)
+                  能力分级与防降智体检 (SimpleQA/SuperGPQA/BBEH/ARC/LCB/v4)
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={modPerformance} onChange={(e) => setModPerformance(e.target.checked)} />
@@ -629,6 +634,17 @@ export function ConfigPanel(props: ConfigPanelProps) {
                     max={15}
                     value={benchmarkSamples}
                     onChange={(e) => setBenchmarkSamples(Math.max(1, Math.min(15, Number(e.target.value) || 3)))}
+                    className="mc-surface rounded px-2 py-1 text-xs font-mono w-16 text-right"
+                  />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">防降智独立 Session 轮数:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={antiDegradationRounds}
+                    onChange={(e) => setAntiDegradationRounds(Math.max(1, Math.min(10, Number(e.target.value) || 3)))}
                     className="mc-surface rounded px-2 py-1 text-xs font-mono w-16 text-right"
                   />
                 </div>

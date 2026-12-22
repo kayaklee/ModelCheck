@@ -26,10 +26,11 @@
    - `--lang <auto|zh|en>`: Language for HTML & A4 PDF reports (default: `auto`, matching OS language: Chinese for Chinese locales, English for non-Chinese locales).
    - `-m, --model <list>`: Comma-separated model IDs, or `all` / `*` to audit every discovered model.
    - `--all-models`: Alias for auditing all discovered models.
-   - `-p, --preset <quick|standard|deep>`:
-     - `quick`: Core protocol/harness probes (including single-image OCR silent-drop check in HTTP mode), 3 fingerprint samples, 3 anti-degradation tasks, 16k context boundary ladder, 3 perf samples, 6 stability probes (3 seq + 1×3 burst).
-     - `standard` (default): Full 50+ protocol probes incl. multi-image/PDF/cache/forensics (or full harness capability suite), 3 fingerprint samples, adaptive Bayesian tokenizer probe, 5 anti-degradation tasks, 16k/48k context ladder, 4 perf samples, 10 stability probes (4 seq + 2×3 burst).
-     - `deep`: Full probes + 16k/48k/96k context ladder + 6 perf samples + 18 stability probes (6 seq + 3×4 burst).
+   - `-p, --preset <quick|fast|standard|deep>`:
+     - `quick` (alias `fast`): Core protocol/harness probes (including single-image OCR silent-drop check in HTTP mode), 3 fingerprint samples, **Fast-6** capability & anti-degradation suite (6 fast groups / 33 items: 20 SimpleQA + 5 SuperGPQA-Hard + 4 BBEH + Dynamic v4 T1 & T3 VM, 1 round default, ~40s at 4× concurrency), 16k context boundary ladder, 3 perf samples, 6 stability probes (3 seq + 1×3 burst).
+     - `standard` (default): Full 50+ protocol probes incl. multi-image/PDF/cache/forensics (or full harness capability suite), 3 fingerprint samples, adaptive Bayesian tokenizer probe, **Golden-12** 5-pillar frontier suite (12 groups / 62+ items: 35% SimpleQA 40Q + 15% SuperGPQA 10Q + 20% BBEH 8Q + 15% ARC-AGI-2 & U1 + 15% LiveCodeBench v6 VM & T7 48k RULER, 1 round default, ~1.5–3.5m at 4× concurrency), 16k/48k context ladder, 4 perf samples, 10 stability probes (4 seq + 2×3 burst).
+     - `deep`: Full probes + **Balanced-14 + Full Dynamic v4 7-Dim** suite (21 unique groups / 115 items: 60 SimpleQA + 10 SuperGPQA + 12 BBEH + ARC-AGI-2 & U1 + LiveCodeBench v6 + all 7 Dynamic v4 guards T1–T7, default 2 independent sessions with Wilson 95% CI) + 16k/48k/96k context ladder + 6 perf samples + 18 stability probes (6 seq + 3×4 burst).
+   - `--degradation-rounds <n>`: Override number of independent isolated sessions (1–10; default: 1 quick/standard, 2 deep) used to estimate degradation probability and detect intermittent/mixed-pool downgrades.
    - `--api-format <auto|openai|responses|anthropic|gemini>`: Override primary HTTP protocol used for fingerprint, anti-degradation, performance, boundary, and stability.
    - `--surfaces <list>`: Restrict HTTP protocol surfaces (`auxiliary,openai_chat,openai_responses,anthropic_messages,gemini_native`).
    - `--stability-seq <n>`, `--stability-waves <n>`, `--stability-concurrency <n>`, `--stability-interval <ms>`: Customize stability waves.

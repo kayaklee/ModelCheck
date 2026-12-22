@@ -373,30 +373,152 @@ export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityRep
         </div>
       )}
 
-      {/* Layer 4: Anti-Degradation Deterministic Intelligence Battery */}
+      {/* Layer 4: Multi-Session Anti-Degradation Deterministic Intelligence Battery */}
       {auth.antiDegradation && (
         <div className="mc-surface rounded-xl p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <Brain className="w-4 h-4 text-purple-400" />
-              <h3 className="text-sm font-semibold">Layer 4 · 防降智确定性能力体检 (Anti-Degradation Battery)</h3>
+              <h3 className="text-sm font-semibold">
+                Layer 4 · 权威能力分级与防降智评估
+                {auth.antiDegradation.suiteName ? (
+                  <span className="ml-2 text-xs font-normal text-slate-400">({auth.antiDegradation.suiteName})</span>
+                ) : null}
+              </h3>
+              {auth.antiDegradation.capabilityTier && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                    auth.antiDegradation.capabilityTier === 'frontier'
+                      ? 'bg-emerald-500/20 text-emerald-300'
+                      : auth.antiDegradation.capabilityTier === 'strong'
+                        ? 'bg-blue-500/20 text-blue-300'
+                        : auth.antiDegradation.capabilityTier === 'lightweight'
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-rose-500/20 text-rose-300'
+                  }`}
+                >
+                  {auth.antiDegradation.capabilityTier === 'frontier'
+                    ? '旗舰 Frontier'
+                    : auth.antiDegradation.capabilityTier === 'strong'
+                      ? '强力中杯 Strong'
+                      : auth.antiDegradation.capabilityTier === 'lightweight'
+                        ? '轻量 Lightweight'
+                        : '疑似降智 / 弱模型'}
+                </span>
+              )}
             </div>
             <div className="flex items-center gap-3 text-xs font-mono">
               <span>
-                得分: <strong className="text-base">{auth.antiDegradation.overallScore}/100</strong>
+                加权总分: <strong className="text-base">{auth.antiDegradation.overallScore}/100</strong>
               </span>
               <span className="text-slate-400">
-                ({auth.antiDegradation.passedCount}/{auth.antiDegradation.totalCount} 通过)
+                ({auth.antiDegradation.passedCount}/{auth.antiDegradation.totalCount} 通过 · {auth.antiDegradation.sessionCount ?? 1} 轮 Session)
               </span>
               <ProbeStatusBadge status={auth.antiDegradation.status} />
             </div>
           </div>
 
+          {auth.antiDegradation.pillarScores && auth.antiDegradation.pillarScores.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+              {auth.antiDegradation.pillarScores.map((p) => (
+                <div key={p.pillar} className="mc-subtle rounded-lg p-2.5 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-slate-200 truncate" title={p.label}>
+                      {p.label}
+                    </span>
+                    <span
+                      className={`font-mono font-bold ${
+                        p.score >= 70 ? 'text-emerald-400' : p.score >= 45 ? 'text-amber-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {p.score}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      className={`h-full ${
+                        p.score >= 70 ? 'bg-emerald-500' : p.score >= 45 ? 'bg-amber-500' : 'bg-rose-500'
+                      }`}
+                      style={{ width: `${Math.min(100, p.score)}%` }}
+                    />
+                  </div>
+                  <div className="text-[10px] font-mono text-slate-400 truncate" title={p.source}>
+                    权重 {p.weight}% · {p.questionCount}Q · {p.source}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono">
+            <div className="mc-subtle rounded-lg p-3">
+              <div className="text-slate-400">Session 降智概率</div>
+              <div
+                className={`text-base font-bold mt-0.5 ${
+                  (auth.antiDegradation.degradationProbabilityPct ?? 0) === 0
+                    ? 'text-emerald-400'
+                    : (auth.antiDegradation.degradationProbabilityPct ?? 0) <= 35
+                      ? 'text-amber-400'
+                      : 'text-rose-400'
+                }`}
+              >
+                {auth.antiDegradation.degradationProbabilityPct ?? 0}%
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {auth.antiDegradation.degradedSessionCount ?? 0}/{auth.antiDegradation.sessionCount ?? 1} 轮异常 · 95% CI{' '}
+                {auth.antiDegradation.sessionDegradationCi95?.[0] ?? 0}–{auth.antiDegradation.sessionDegradationCi95?.[1] ?? 0}%
+              </div>
+            </div>
+            <div className="mc-subtle rounded-lg p-3">
+              <div className="text-slate-400">任务级失效率</div>
+              <div className="text-base font-bold mt-0.5">{auth.antiDegradation.taskDegradationRatePct ?? 0}%</div>
+              <div className="text-[11px] text-slate-400">
+                95% CI {auth.antiDegradation.taskDegradationCi95?.[0] ?? 0}–{auth.antiDegradation.taskDegradationCi95?.[1] ?? 0}%
+              </div>
+            </div>
+            <div className="mc-subtle rounded-lg p-3">
+              <div className="text-slate-400">跨 Session 波动区间</div>
+              <div className="text-base font-bold mt-0.5">
+                {auth.antiDegradation.minSessionScore ?? auth.antiDegradation.overallScore}–
+                {auth.antiDegradation.maxSessionScore ?? auth.antiDegradation.overallScore}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                {auth.antiDegradation.intermittentDegradationDetected ? (
+                  <span className="text-rose-400 font-semibold">🚨 疑似间歇性/混合池降智</span>
+                ) : (
+                  `σ=${auth.antiDegradation.sessionScoreStddev ?? 0} · 跨轮稳定`
+                )}
+              </div>
+            </div>
+            <div className="mc-subtle rounded-lg p-3">
+              <div className="text-slate-400">各独立 Session 得分</div>
+              <div className="flex flex-wrap gap-1 mt-1">
+                {(auth.antiDegradation.sessions ?? []).map((s) => (
+                  <span
+                    key={s.sessionId}
+                    className={`px-1.5 py-0.5 rounded text-[10px] ${
+                      s.degraded ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'
+                    }`}
+                  >
+                    S{s.sessionIndex}:{s.score}
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {auth.antiDegradation.tasks.map((task) => (
-              <div key={task.id} className="mc-subtle rounded-lg p-3.5 space-y-2.5">
+            {auth.antiDegradation.tasks.map((task, tIdx) => (
+              <div key={`${task.id}-${task.sessionIndex ?? 1}-${tIdx}`} className="mc-subtle rounded-lg p-3.5 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="text-xs font-semibold leading-snug">{task.name}</div>
+                  <div className="text-xs font-semibold leading-snug">
+                    {task.sessionIndex ? (
+                      <span className="mr-1.5 px-1.5 py-0.5 rounded bg-slate-800 font-mono text-[10px] text-slate-300">
+                        S{task.sessionIndex}
+                      </span>
+                    ) : null}
+                    {task.name}
+                  </div>
                   <span
                     className={`font-mono text-xs font-bold shrink-0 ${
                       task.score >= 80 ? 'text-emerald-400' : task.score >= 50 ? 'text-amber-400' : 'text-rose-400'
@@ -414,7 +536,7 @@ export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityRep
                   />
                 </div>
                 <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
-                  <span>{task.latencyMs} ms</span>
+                  <span>{task.latencyMs} ms{task.sourceBenchmark ? ` · ${task.sourceBenchmark}` : ''}</span>
                   <span>{task.reasoningObserved ? '观测到思考过程' : '直出回答'}</span>
                 </div>
                 <div className="space-y-1 pt-1 border-t border-slate-800/70">

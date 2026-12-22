@@ -1,6 +1,7 @@
 import type {
   AntiDegradationSummary,
   ApiFormat,
+  AuditPreset,
   AuthenticityReport,
   AuthenticityVerdict,
   FingerprintSampleRecord,
@@ -20,7 +21,11 @@ import { analyzeWithModelTraceOpenSet } from './modeltrace-v6.js';
 import { modelsMatchLoosely } from './expected-model.js';
 import { runTokenizerProbe } from './tokenizer-probe.js';
 import { runPromptInjectionProbe } from './prompt-injection.js';
-import { runAntiDegradationSuite } from '../intelligence/anti-degradation.js';
+import {
+  defaultRoundsForPreset,
+  runAntiDegradationSuite,
+  suiteNameForPreset,
+} from '../intelligence/anti-degradation.js';
 
 export interface RunAuthenticityOptions {
   baseUrl?: string;
@@ -35,7 +40,9 @@ export interface RunAuthenticityOptions {
   runTokenizer: boolean;
   runPromptInjection?: boolean;
   runAntiDegradation: boolean;
+  antiDegradationPreset?: AuditPreset;
   quickAntiDegradation?: boolean;
+  antiDegradationRounds?: number;
   /** Forensics signals already collected from protocol probes (thinking signature tamper, drop-thinking, etc.) */
   protocolForensics?: Partial<ForensicsSignalSummary>;
   timeoutMs?: number;
@@ -290,12 +297,19 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
     }
   }
 
-  // ---------- Layer 4: Anti-Degradation Intelligence Sanity Battery ----------
+  // ---------- Layer 4: Frontier Industry + Dynamic v4 Anti-Degradation Battery ----------
   let antiDegradationResult: AntiDegradationSummary | undefined;
   if (opts.runAntiDegradation && !opts.signal?.aborted) {
+    const degPreset: AuditPreset = opts.antiDegradationPreset ?? (opts.quickAntiDegradation ? 'quick' : 'standard');
+    const plannedRounds = opts.antiDegradationRounds ?? defaultRoundsForPreset(degPreset);
+    const suiteLabel = suiteNameForPreset(degPreset, locale);
     opts.onProgress?.(
       'anti_degradation',
-      pickText(locale, '正在运行防降智/能力体检套件...', 'Running deterministic anti-degradation suite...'),
+      pickText(
+        locale,
+        `正在运行权威能力分级与防降智体检：${suiteLabel}（${plannedRounds} 轮独立 Session）...`,
+        `Running tiered frontier capability & anti-degradation suite: ${suiteLabel} (${plannedRounds} independent session(s))...`,
+      ),
     );
     const deg = await runAntiDegradationSuite({
       baseUrl: opts.baseUrl,
@@ -305,14 +319,20 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
       locale,
       model: opts.model,
       format: opts.format,
+      preset: degPreset,
       quick: opts.quickAntiDegradation,
+      rounds: plannedRounds,
       timeoutMs: opts.timeoutMs,
       signal: opts.signal,
       extraHeaders: opts.extraHeaders,
-      onTaskComplete: (task) =>
+      onTaskComplete: (task, meta) =>
         opts.onProgress?.(
           'anti_degradation',
-          pickText(locale, `能力体检 [${task.name}]: ${task.score}/100`, `Capability check [${task.name}]: ${task.score}/100`),
+          pickText(
+            locale,
+            `能力体检 [Session ${meta.sessionIndex}/${meta.totalSessions} · ${task.name}]: ${task.score}/100`,
+            `Capability check [Session ${meta.sessionIndex}/${meta.totalSessions} · ${task.name}]: ${task.score}/100`,
+          ),
         ),
     });
     antiDegradationResult = deg.summary;
@@ -608,25 +628,66 @@ function synthesizeAuthenticityVerdict(input: {
     }
   }
 
-  // 5. Anti-Degradation Intelligence Sanity Battery
+  // 5. Frontier Industry + Dynamic v4 Anti-Degradation Intelligence Battery
   if (input.antiDegradation) {
     const deg = input.antiDegradation;
-    if (deg.overallScore >= 85) {
+    const tierNoteZh = deg.capabilityTier
+      ? `（档位：${
+          deg.capabilityTier === 'frontier'
+            ? '旗舰 Frontier'
+            : deg.capabilityTier === 'strong'
+              ? '强力中杯 Strong'
+              : deg.capabilityTier === 'lightweight'
+                ? '轻量 Lightweight'
+                : '降智/弱模型'
+        }）`
+      : '';
+    const tierNoteEn = deg.capabilityTier ? ` (tier: ${deg.capabilityTier})` : '';
+    const multiSessionNoteZh =
+      deg.sessionCount > 1
+        ? `（${deg.sessionCount} 轮独立 Session，降智概率 ${deg.degradationProbabilityPct}%，95% CI ${deg.sessionDegradationCi95[0]}%–${deg.sessionDegradationCi95[1]}%）`
+        : '';
+    const multiSessionNoteEn =
+      deg.sessionCount > 1
+        ? ` (${deg.sessionCount} independent sessions, degradation prob ${deg.degradationProbabilityPct}%, 95% CI ${deg.sessionDegradationCi95[0]}%–${deg.sessionDegradationCi95[1]}%)`
+        : '';
+
+    if (deg.intermittentDegradationDetected) {
+      score -= 16;
+      warnings.push(
+        pickText(
+          locale,
+          `检测到跨独立 Session 间歇性/概率性降智：加权均值 ${deg.overallScore}/100，但 ${deg.degradedSessionCount}/${deg.sessionCount} 轮出现异常（降智概率 ${deg.degradationProbabilityPct}%，单轮得分波动 ${deg.minSessionScore}–${deg.maxSessionScore}），疑似混合池切流或动态缩减思考预算！`,
+          `Intermittent / probabilistic degradation detected across independent sessions: weighted mean ${deg.overallScore}/100, ${deg.degradedSessionCount}/${deg.sessionCount} degraded (${deg.degradationProbabilityPct}% prob, spread ${deg.minSessionScore}–${deg.maxSessionScore})—suspected mixed-pool routing or dynamic reasoning throttling!`,
+        ),
+      );
+      warnings.push(...deg.degradationFlags);
+    } else if (deg.overallScore >= 70 && deg.degradationProbabilityPct === 0) {
       score += 8;
       reasons.push(
         pickText(
           locale,
-          `防降智能力体检优秀：${deg.overallScore}/100（通过 ${deg.passedCount}/${deg.totalCount} 项确定性高难度基准任务）。`,
-          `Anti-degradation benchmark strong: ${deg.overallScore}/100 (${deg.passedCount}/${deg.totalCount} deterministic tasks passed).`,
+          `前沿能力分级与防降智体检达旗舰档位：${deg.overallScore}/100${tierNoteZh}${multiSessionNoteZh}，通过 ${deg.passedCount}/${deg.totalCount} 组确定性基准评估，未检出降智。`,
+          `Frontier capability & anti-degradation benchmark reached Frontier tier: ${deg.overallScore}/100${tierNoteEn}${multiSessionNoteEn} (${deg.passedCount}/${deg.totalCount} groups passed, zero degradation).`,
         ),
       );
-    } else if (deg.overallScore >= 60) {
-      score -= 8;
+    } else if (deg.overallScore >= 55 && deg.degradationProbabilityPct === 0) {
+      score += 4;
+      reasons.push(
+        pickText(
+          locale,
+          `前沿能力分级与防降智体检达强力中杯档位：${deg.overallScore}/100${tierNoteZh}${multiSessionNoteZh}（通过 ${deg.passedCount}/${deg.totalCount} 组），动态防降智防线稳定。`,
+          `Capability & anti-degradation benchmark reached Strong tier: ${deg.overallScore}/100${tierNoteEn}${multiSessionNoteEn} (${deg.passedCount}/${deg.totalCount} groups passed) with stable anti-degradation guards.`,
+        ),
+      );
+      if (deg.degradationFlags.length > 0) warnings.push(...deg.degradationFlags);
+    } else if (deg.overallScore >= 40) {
+      score -= deg.degradationProbabilityPct >= 50 ? 12 : 6;
       warnings.push(
         pickText(
           locale,
-          `防降智能力体检偏弱：${deg.overallScore}/100（通过 ${deg.passedCount}/${deg.totalCount} 项），存在一定程度降智或推理受限风险。`,
-          `Anti-degradation benchmark below optimal: ${deg.overallScore}/100 (${deg.passedCount}/${deg.totalCount} passed); possible degradation or constrained reasoning.`,
+          `能力分级与防降智体检落入轻量/偏弱档位：${deg.overallScore}/100${tierNoteZh}${multiSessionNoteZh}（通过 ${deg.passedCount}/${deg.totalCount} 组），如声明为旗舰模型请警惕推理预算受限或模型替身。`,
+          `Capability & anti-degradation benchmark landed in Lightweight tier: ${deg.overallScore}/100${tierNoteEn}${multiSessionNoteEn} (${deg.passedCount}/${deg.totalCount} passed); if claiming a frontier model, inspect for throttled reasoning or substitution.`,
         ),
       );
       warnings.push(...deg.degradationFlags);
@@ -635,8 +696,8 @@ function synthesizeAuthenticityVerdict(input: {
       warnings.push(
         pickText(
           locale,
-          `防降智能力体检不及格：仅 ${deg.overallScore}/100（通过 ${deg.passedCount}/${deg.totalCount} 项），疑似严重降智、强量化或被替换为小模型！`,
-          `Anti-degradation benchmark failed: ${deg.overallScore}/100 (${deg.passedCount}/${deg.totalCount} passed); suspected heavy degradation, quantization, or model substitution!`,
+          `能力分级与防降智体检严重偏低：仅 ${deg.overallScore}/100${tierNoteZh}${multiSessionNoteZh}（通过 ${deg.passedCount}/${deg.totalCount} 组），疑似严重降智、强量化或被替换为低配小模型！`,
+          `Capability & anti-degradation benchmark critically low: ${deg.overallScore}/100${tierNoteEn}${multiSessionNoteEn} (${deg.passedCount}/${deg.totalCount} passed); suspected heavy degradation, quantization, or lightweight model substitution!`,
         ),
       );
       warnings.push(...deg.degradationFlags);

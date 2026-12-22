@@ -67,9 +67,28 @@ export interface ModelIssueDigest {
     signals: string[];
     summary: string;
   };
+  antiDegradationStats?: {
+    overallScore: number;
+    presetUsed?: string;
+    suiteName?: string;
+    capabilityTier?: string;
+    pillarScores?: { pillar: string; label: string; score: number; weight: number }[];
+    sessionCount: number;
+    degradedSessionCount: number;
+    degradationProbabilityPct: number;
+    sessionDegradationCi95: [number, number];
+    taskDegradationRatePct: number;
+    minSessionScore: number;
+    maxSessionScore: number;
+    intermittentDegradationDetected: boolean;
+    observedModelsAcrossSessions: string[];
+    perSessionScores: { sessionIndex: number; score: number; degraded: boolean; passed: string }[];
+    flags: string[];
+  };
   antiDegradationIssues: {
     id: string;
     name: string;
+    sessionIndex?: number;
     score: number;
     diagnostic?: string;
     failedAssertions: { name: string; expected?: string; actual?: string }[];
@@ -197,11 +216,48 @@ export function extractReportIssueDigest(report: AuditReport): ReportIssueDigest
     const piHasIssue = Boolean(pi && (pi.verdict === 'confirmed' || pi.verdict === 'suspected'));
     if (piHasIssue && !authHasIssue) totalProblemCount += 1;
 
-    const antiDegradationIssues = (auth?.antiDegradation?.tasks ?? [])
-      .filter((t) => !t.passed || t.score < 85)
+    const deg = auth?.antiDegradation;
+    const antiDegradationStats = deg
+      ? {
+          overallScore: deg.overallScore,
+          presetUsed: deg.presetUsed,
+          suiteName: deg.suiteName,
+          capabilityTier: deg.capabilityTier,
+          pillarScores: deg.pillarScores?.map((p) => ({
+            pillar: p.pillar,
+            label: p.label,
+            score: p.score,
+            weight: p.weight,
+          })),
+          sessionCount: deg.sessionCount ?? 1,
+          degradedSessionCount: deg.degradedSessionCount ?? (deg.overallScore < 42 ? 1 : 0),
+          degradationProbabilityPct: deg.degradationProbabilityPct ?? (deg.overallScore < 42 ? 100 : 0),
+          sessionDegradationCi95: deg.sessionDegradationCi95 ?? [0, 0],
+          taskDegradationRatePct: deg.taskDegradationRatePct ?? 0,
+          minSessionScore: deg.minSessionScore ?? deg.overallScore,
+          maxSessionScore: deg.maxSessionScore ?? deg.overallScore,
+          intermittentDegradationDetected: Boolean(deg.intermittentDegradationDetected),
+          observedModelsAcrossSessions: deg.observedModelsAcrossSessions ?? [],
+          perSessionScores: (deg.sessions ?? []).map((s) => ({
+            sessionIndex: s.sessionIndex,
+            score: s.score,
+            degraded: s.degraded,
+            passed: `${s.passedCount}/${s.totalCount}`,
+          })),
+          flags: deg.degradationFlags ?? [],
+        }
+      : undefined;
+
+    const antiDegradationIssues = (deg?.tasks ?? [])
+      .filter((t) => {
+        if (t.error) return true;
+        if (t.isGuardTask === false) return t.score < 30;
+        return !t.passed || t.score < 70;
+      })
       .map((t) => ({
         id: t.id,
         name: t.name,
+        sessionIndex: t.sessionIndex,
         score: t.score,
         diagnostic: (t.diagnostic || t.error)?.slice(0, 220),
         failedAssertions: (t.assertions ?? [])
@@ -214,6 +270,7 @@ export function extractReportIssueDigest(report: AuditReport): ReportIssueDigest
           })),
       }));
     totalProblemCount += antiDegradationIssues.length;
+    if (antiDegradationStats?.intermittentDegradationDetected) totalProblemCount += 1;
 
     const mm = m.protocolSummary?.multimodalMatrix;
     const brokenRows = (mm?.rows ?? [])
@@ -394,6 +451,7 @@ export function extractReportIssueDigest(report: AuditReport): ReportIssueDigest
             summary: pi.summary,
           }
         : undefined,
+      antiDegradationStats,
       antiDegradationIssues,
       multimodalIssues,
       protocolIssues,
@@ -781,6 +839,45 @@ export function buildRuleFallbackDiagnosis(
           locale,
           '核实上游是否为第三方 Agent 逆向/套壳渠道；生产环境建议切换至纯净透传的官方直连或规范网关。',
           'Check whether upstream is a reverse-proxied agent wrapper; switch to a clean pass-through endpoint for production.',
+        ),
+      });
+    }
+
+    if (m.antiDegradationStats && (m.antiDegradationStats.intermittentDegradationDetected || m.antiDegradationStats.degradationProbabilityPct > 0)) {
+      const ds = m.antiDegradationStats;
+      issues.push({
+        id: `issue-${seq++}`,
+        severity: ds.intermittentDegradationDetected || ds.degradationProbabilityPct >= 50 ? 'high' : 'medium',
+        category: 'authenticity',
+        model: m.model,
+        title: ds.intermittentDegradationDetected
+          ? pickText(
+              locale,
+              `多 Session 检出间歇性降智（降智概率 ${ds.degradationProbabilityPct}%）`,
+              `Intermittent multi-session degradation detected (${ds.degradationProbabilityPct}% prob)`,
+            )
+          : pickText(
+              locale,
+              `多 Session 防降智存在失分（降智概率 ${ds.degradationProbabilityPct}%）`,
+              `Multi-session anti-degradation failures (${ds.degradationProbabilityPct}% prob)`,
+            ),
+        affectedItems: ['anti_degradation', ...Array.from(new Set(m.antiDegradationIssues.map((x) => x.id)))],
+        rootCause:
+          ds.flags.join('；') ||
+          pickText(
+            locale,
+            `${ds.degradedSessionCount}/${ds.sessionCount} 轮独立 Session 出现降智，得分范围 ${ds.minSessionScore}–${ds.maxSessionScore}。`,
+            `${ds.degradedSessionCount}/${ds.sessionCount} independent sessions degraded (score range ${ds.minSessionScore}–${ds.maxSessionScore}).`,
+          ),
+        impact: pickText(
+          locale,
+          '复杂推理、代码排错或长上下文任务在不同会话中可能按概率出现质量骤降。',
+          'Complex reasoning, debugging, or long-context tasks may suffer probabilistic quality drops across sessions.',
+        ),
+        recommendation: pickText(
+          locale,
+          '建议提高 --degradation-rounds 抽检或排查上游是否存在混合模型池/动态思考预算限流。',
+          'Re-audit with higher --degradation-rounds or inspect upstream for mixed-model pool routing / thinking-budget throttling.',
         ),
       });
     }

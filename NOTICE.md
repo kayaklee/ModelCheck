@@ -13,5 +13,14 @@
    - `data/modeltrace_bank.json`: Unified v6 open-set portable bank (22 GPT & Claude reference classes).
    - `src/core/fingerprint/modeltrace-core.js`: Double-precision multi-view open-set rejection inference core.
 
-3. **Architectural & Protocol Suite Inspiration**
+3. **Public Evaluation Benchmark Items (`data/industry_benchmark_bank.json`)**
+   `model-check` bundles compact offline subsets from the following open research benchmarks for deterministic local capability tiering and anti-degradation auditing:
+   - **Google DeepMind SimpleQA Verified** (`google/simpleqa-verified`) — 60 verified factual questions for pure-parametric capacity evaluation.
+   - **SuperGPQA** (`m-a-p/SuperGPQA`) — 10 `hard`-tier 10-option graduate multidisciplinary questions.
+   - **Google DeepMind BIG-Bench Extra Hard (BBEH)** (`google-deepmind/bbeh`, Apache-2.0) — 12 semantic/pragmatic/counterfactual items across `disambiguation_qa`, `causal_understanding`, `movie_recommendation`, `hyperbaton`, `nycc`, and `sarc_triples`.
+   - **ARC-AGI-2 Public Evaluation** (`arcprize/ARC-AGI-2`, Apache-2.0) — 1 compact `12×12` public evaluation task (`faa9f03d`) for zero-shot fluid spatial reasoning.
+   - **LiveCodeBench v6** (`livecodebench/code_generation_lite`, MIT) — 1 post-2025 AtCoder Regular Contest problem (`arc193_b` *Broken Wheel*) with 14 official public + hidden test cases executed locally inside Node.js `vm`.
+
+4. **Architectural & Protocol Suite Inspiration**
    - Multi-protocol capability probing, expected-model verdict rules, cross-turn thinking signature tamper/drop-thinking verification, and multi-dimensional SLA/latency calculation draw design inspiration from `ohmyrouter`, `dawn-fm`, and `sub-club`.
+   - Dynamic v4 anti-degradation tasks (`T1–T7`, `U1`) take methodological inspiration from FrontierMath, GSM-NoOp, CRUXEval, IFEval, BFCL v3, AbstentionBench, and NVIDIA RULER.

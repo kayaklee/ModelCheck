@@ -110,6 +110,8 @@ export interface AuditConfig {
   protocolSurfaces?: ProtocolSurface[];
   /** Number of streaming latency samples per model for performance benchmark (default: 3 quick, 5 standard, 8 deep). */
   benchmarkSamples?: number;
+  /** Number of independent sessions (rounds) for anti-degradation probability estimation (default: 1 quick, 1 standard, 2 deep). */
+  antiDegradationRounds?: number;
   /** API stability & concurrency stress test options. */
   stability?: {
     /** Number of sequential baseline probes before burst waves. */
@@ -568,20 +570,60 @@ export interface TokenizerProbeSummary {
   error?: string;
 }
 
+export type AntiDegradationCategory =
+  | 'parametric_knowledge'
+  | 'graduate_reasoning'
+  | 'semantic_pragmatic'
+  | 'fluid_spatial'
+  | 'algorithmic_coding'
+  | 'constraint_optimization'
+  | 'algorithmic_reasoning'
+  | 'strict_instruction'
+  | 'tool_routing'
+  | 'formal_logic_abstention'
+  | 'long_context_ledger'
+  | 'code_bug_diagnosis';
+
+export type AntiDegradationCapabilityTier = 'frontier' | 'strong' | 'lightweight' | 'degraded_or_weak';
+
+export interface AntiDegradationPillarScore {
+  pillar: string;
+  label: string;
+  source: string;
+  score: number;
+  weight: number;
+  taskCount: number;
+  questionCount: number;
+}
+
 export interface AntiDegradationTaskResult {
   id: string;
   name: string;
-  category:
-    | 'constraint_optimization'
-    | 'algorithmic_reasoning'
-    | 'strict_instruction'
-    | 'long_context_ledger'
-    | 'code_bug_diagnosis';
+  category: AntiDegradationCategory;
+  /** MECE pillar key (e.g. 'parametric_knowledge', 'fluid_spatial', 'dynamic_anti_degradation'). */
+  pillar?: string;
+  /** Localized display label for the MECE pillar. */
+  pillarLabel?: string;
+  /** Authoritative benchmark provenance label (e.g. 'SimpleQA Verified', 'ARC-AGI-2', 'Dynamic v4 (T3+VM)'). */
+  sourceBenchmark?: string;
+  /** Weight of this task within a session's weighted composite score (sums to 100 per session). */
+  weight?: number;
+  /** True for guard tasks where healthy mid/frontier models should maintain high pass rates; false for open-ceiling frontier benchmarks. */
+  isGuardTask?: boolean;
+  /** Number of independent graded questions/sub-problems contained in this task call. */
+  questionCount?: number;
+  /** 1-based independent session index this evaluation ran in. */
+  sessionIndex?: number;
+  /** Unique isolated session identifier for anti-caching and routing-drift tracking. */
+  sessionId?: string;
+  /** Parameterized variant identifier used in this session (e.g. 'v1', 'v2'). */
+  variantId?: string;
   passed: boolean;
   score: number; // 0..100
   latencyMs: number;
   ttftMs?: number;
   reasoningObserved: boolean;
+  reportedModel?: string;
   usage?: NormalizedUsage;
   assertions: AssertionResult[];
   diagnostic?: string;
@@ -589,12 +631,73 @@ export interface AntiDegradationTaskResult {
   error?: string;
 }
 
+export interface AntiDegradationSessionRecord {
+  sessionIndex: number;
+  sessionId: string;
+  score: number; // 0..100 mean across tasks in this session
+  passedCount: number;
+  totalCount: number;
+  degraded: boolean;
+  degradationReasons: string[];
+  reasoningObservedCount: number;
+  observedModels: string[];
+  durationMs: number;
+  tasks: AntiDegradationTaskResult[];
+}
+
+export interface AntiDegradationTaskAggregate {
+  id: string;
+  name: string;
+  category: AntiDegradationTaskResult['category'];
+  runs: number;
+  passedRuns: number;
+  failedRuns: number;
+  passRatePct: number;
+  degradationRatePct: number;
+  meanScore: number;
+  minScore: number;
+  maxScore: number;
+  reasoningRatePct: number;
+}
+
 export interface AntiDegradationSummary {
   status: ProbeStatus;
   protocolUsed: ApiFormat;
+  /** Preset tier that generated this benchmark battery ('quick' | 'standard' | 'deep'). */
+  presetUsed?: AuditPreset;
+  /** Human-readable name of the benchmark battery (e.g. 'Golden-12', 'Fast-6', 'Balanced-14 + Dynamic v4 7-Dim'). */
+  suiteName?: string;
+  /** Empirically calibrated capability tier based on weighted frontier score. */
+  capabilityTier?: AntiDegradationCapabilityTier;
+  /** Weighted per-pillar breakdown across MECE benchmark pillars. */
+  pillarScores?: AntiDegradationPillarScore[];
   overallScore: number;
   passedCount: number;
   totalCount: number;
+  /** Number of independent isolated sessions executed. */
+  sessionCount: number;
+  /** Number of sessions classified as degraded. */
+  degradedSessionCount: number;
+  /** Estimated session-level probability of experiencing degradation (0..100%). */
+  degradationProbabilityPct: number;
+  /** Wilson 95% confidence interval [lowPct, highPct] for session degradation probability. */
+  sessionDegradationCi95: [number, number];
+  /** Task-level failure/degradation rate across all session*task evaluations (0..100%). */
+  taskDegradationRatePct: number;
+  /** Wilson 95% confidence interval [lowPct, highPct] for task-level degradation rate. */
+  taskDegradationCi95: [number, number];
+  /** Minimum, maximum, and standard deviation of per-session scores. */
+  minSessionScore: number;
+  maxSessionScore: number;
+  sessionScoreStddev: number;
+  /** True when some sessions pass cleanly while others drop significantly (mixed-pool / probabilistic downgrade). */
+  intermittentDegradationDetected: boolean;
+  /** Distinct echoed model IDs observed across sessions (detects cross-session routing switches). */
+  observedModelsAcrossSessions: string[];
+  /** Per-session independent evaluation records. */
+  sessions: AntiDegradationSessionRecord[];
+  /** Per-task aggregated pass-rate and score stability across all sessions. */
+  taskAggregates: AntiDegradationTaskAggregate[];
   degradationFlags: string[];
   tasks: AntiDegradationTaskResult[];
 }

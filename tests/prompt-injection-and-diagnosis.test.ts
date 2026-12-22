@@ -11,6 +11,18 @@ import {
   normalizeDiagnosticAnalysis,
 } from '../src/core/diagnosis.js';
 import { formatHtmlReport, formatMarkdownReport, formatTerminalReport } from '../src/core/reporters.js';
+import {
+  buildConstraintProblemForSession,
+  buildTaskSpecsForSession,
+  classifyCapabilityTier,
+  summarizeAntiDegradationSessions,
+  wilsonIntervalPct,
+} from '../src/core/intelligence/anti-degradation.js';
+import {
+  gradeSimpleQAItem,
+  loadIndustryBenchmarkBank,
+} from '../src/core/intelligence/industry-bank.js';
+import { validateAndEvalReactiveGraph } from '../src/core/intelligence/dynamic-v4.js';
 import { emptyUsage } from '../src/core/stats.js';
 import type { InstrumentedResponse } from '../src/core/http-client.js';
 import type { AuditReport, ProtocolProbeResult } from '../src/core/types.js';
@@ -517,5 +529,245 @@ describe('Dual-Source LLM Diagnostic Analysis (Digest, Normalization, Fallback &
     expect(md).toContain('网关静默吞掉非法参数未返回 400');
     expect(term).toContain('0. AI 问题诊断概要');
     expect(term).toContain('Agent (Antigravity Agent)');
+  });
+});
+
+describe('Tiered Frontier Industry + Dynamic v4 Anti-Degradation Benchmark Suite', () => {
+  it('generates distinct, verified unique-optimum constraint problems and tiered presets (quick=6, standard=12, deep=21) summing to weight 100', () => {
+    const seenCosts = new Set<string>();
+    const promptHashes = new Set<string>();
+    for (let s = 1; s <= 6; s += 1) {
+      const cp = buildConstraintProblemForSession(s);
+      expect(cp.secondBestCost).toBeGreaterThan(cp.optimalCost);
+      seenCosts.add(`${cp.optimalCost}:${JSON.stringify(cp.expected)}`);
+
+      const stdSpecs = buildTaskSpecsForSession('zh', s, `deg-s${s}-test`, 'standard');
+      expect(stdSpecs).toHaveLength(12); // Golden-12
+      expect(Math.round(stdSpecs.reduce((sum, x) => sum + x.weight, 0))).toBe(100);
+      expect(stdSpecs.reduce((sum, x) => sum + x.questionCount, 0)).toBe(65); // 40 SQA + 10 SGPQA + 8 BBEH + 2 ARC + 1 LCB + 4 T7 sub-metrics
+      promptHashes.add(stdSpecs.map((x) => x.prompt).join('||'));
+    }
+    expect(promptHashes.size).toBe(6);
+    expect(seenCosts.size).toBeGreaterThanOrEqual(4);
+
+    // Quick (Fast-6): 6 calls, weight sum 100
+    const quickSpecs = buildTaskSpecsForSession('en', 1, 'deg-q1', 'quick');
+    expect(quickSpecs).toHaveLength(6);
+    expect(Math.round(quickSpecs.reduce((sum, x) => sum + x.weight, 0))).toBe(100);
+
+    // Deep (Balanced-14 + Full Dynamic v4 7-Dim): 21 unique calls, zero duplication of T7, weight sum 100
+    const deepSpecs = buildTaskSpecsForSession('zh', 1, 'deg-d1', 'deep');
+    expect(deepSpecs).toHaveLength(21);
+    expect(new Set(deepSpecs.map((x) => x.id)).size).toBe(21);
+    expect(Math.round(deepSpecs.reduce((sum, x) => sum + x.weight, 0))).toBe(100);
+    // Verify all 7 dynamic v4 dims are present in deep
+    const deepIds = new Set(deepSpecs.map((x) => x.id));
+    for (const id of [
+      'dyn.combinatorial_planning',
+      'dyn.algorithmic_inversion',
+      'dyn.code_counterexample',
+      'dyn.strict_instruction',
+      'dyn.stateful_tool_queue',
+      'dyn.formal_logic_abstention',
+      'dyn.long_context_multihop',
+      'dyn.arc_4optics',
+      'ind.arc2_faa9f03d',
+      'ind.lcb_arc193_b',
+    ]) {
+      expect(deepIds.has(id)).toBe(true);
+    }
+  });
+
+  it('passes 100% self-verification across all 60 SimpleQA items, all 21 deep-suite graders, LiveCodeBench VM (14 official ARC tests), and T3 ReactiveGraph VM', () => {
+    const bank = loadIndustryBenchmarkBank();
+    expect(bank.simpleqa).toHaveLength(60);
+    expect(bank.supergpqa).toHaveLength(10);
+    expect(bank.bbehGroups.disamb_causal).toHaveLength(4);
+    expect(bank.bbehGroups.movie_hyper).toHaveLength(4);
+    expect(bank.bbehGroups.nycc_sarc).toHaveLength(4);
+    expect(bank.arcAgi2).toHaveLength(1);
+    expect(bank.livecodebench).toHaveLength(1);
+    expect(bank.livecodebench[0].tests).toHaveLength(14);
+
+    // Every bundled SimpleQA Verified item passes its own deterministic matcher
+    for (const item of bank.simpleqa) {
+      expect(gradeSimpleQAItem(item.answer, item.answer)).toBe(true);
+    }
+    // Edge-case formatting tolerance checks
+    expect(gradeSimpleQAItem('Johanna Sigurdardottir', 'Jóhanna Sigurðardóttir')).toBe(true);
+    expect(gradeSimpleQAItem('1999-09-19', 'September 19, 1999')).toBe(true);
+    expect(gradeSimpleQAItem('19 Sep 1999', 'September 19, 1999')).toBe(true);
+    expect(gradeSimpleQAItem('120000 euros', '120,000 euros')).toBe(true);
+    expect(gradeSimpleQAItem('KVOS', 'KVOS-TV')).toBe(true);
+    expect(gradeSimpleQAItem('UNKNOWN', '2023')).toBe(false);
+
+    // Verify T3 ReactiveGraph does NOT diverge on naive single-branch SET->READ(mid)->READ(leaf)
+    const naiveCheck = validateAndEvalReactiveGraph(
+      { A: { op: 'INPUT', init: 1 }, B: { op: 'ADD', a: 'A', b: 'A' }, C: { op: 'ADD', a: 'B', b: 'B' } },
+      [
+        { type: 'READ', node: 'C' },
+        { type: 'SET', node: 'A', val: 5 },
+        { type: 'READ', node: 'B' },
+        { type: 'READ', node: 'C' },
+      ],
+    );
+    expect(naiveCheck.valid).toBe(true);
+    if (naiveCheck.valid) expect(naiveCheck.firstDivergentOpIndex).toBe(-1);
+
+    // Exact O(N) subset-DFA DP solution for AtCoder ARC 193B ("Broken Wheel") executed inside Node VM
+    const arc193bCode = `
+function solve(input) {
+  const parts = input.trim().split(/\\s+/);
+  const N = Number(parts[0]);
+  const s = parts[1];
+  const MOD = 998244353;
+  // Transition table: trans[hasSpoke][mask][t+1] -> nextMask
+  const trans = [[], []];
+  for (let sp = 0; sp <= 1; sp++) {
+    for (let mask = 0; mask < 16; mask++) {
+      const row = new Int32Array(4);
+      for (let t = -1; t <= 2; t++) {
+        let nm = 0;
+        for (let b = 0; b < 4; b++) {
+          if (!((mask >> b) & 1)) continue;
+          const x0 = b >> 1;
+          const px = b & 1;
+          for (let y = 0; y <= sp; y++) {
+            const nx = px + y - t;
+            if (nx === 0 || nx === 1) nm |= 1 << ((x0 << 1) | nx);
+          }
+        }
+        row[t + 1] = nm;
+      }
+      trans[sp].push(row);
+    }
+  }
+  let dp = new Int32Array(16);
+  dp[9] = 1; // bit 0: (x0=0,x=0) and bit 3: (x0=1,x=1)
+  for (let i = 0; i < N; i++) {
+    const sp = s.charCodeAt(i) === 49 ? 1 : 0;
+    const ndp = new Int32Array(16);
+    const tbl = trans[sp];
+    for (let mask = 1; mask < 16; mask++) {
+      const val = dp[mask];
+      if (!val) continue;
+      const row = tbl[mask];
+      for (let ti = 0; ti < 4; ti++) {
+        const nm = row[ti];
+        if (nm) {
+          let nv = ndp[nm] + val;
+          if (nv >= MOD) nv -= MOD;
+          ndp[nm] = nv;
+        }
+      }
+    }
+    dp = ndp;
+  }
+  let ans = 0;
+  for (let mask = 1; mask < 16; mask++) {
+    if (mask & 9) {
+      ans += dp[mask];
+      if (ans >= MOD) ans -= MOD;
+    }
+  }
+  return String(ans);
+}
+`;
+
+    // Self-test ALL 21 deep specs against their reference groundTruth!
+    const deepSpecs = buildTaskSpecsForSession('zh', 1, 'self-test', 'deep');
+    for (const sp of deepSpecs) {
+      const payload = sp.id === 'ind.lcb_arc193_b' ? JSON.stringify({ code: arc193bCode }) : JSON.stringify(sp.groundTruth);
+      const res = sp.evaluate(payload);
+      expect(res.score, `self-test failed for ${sp.id}: ${res.diagnostic}`).toBe(100);
+      expect(res.passed, `passed=false for ${sp.id}: ${res.diagnostic}`).toBe(true);
+    }
+
+    // Verify capability tier classifier boundaries
+    expect(classifyCapabilityTier(76)).toBe('frontier');
+    expect(classifyCapabilityTier(62)).toBe('strong');
+    expect(classifyCapabilityTier(45)).toBe('lightweight');
+    expect(classifyCapabilityTier(31)).toBe('degraded_or_weak');
+  });
+
+  it('computes accurate Wilson 95% confidence intervals and flags intermittent mixed-pool degradation', () => {
+    const ciZero = wilsonIntervalPct(0, 5);
+    expect(ciZero[0]).toBe(0);
+    expect(ciZero[1]).toBeGreaterThan(30);
+    expect(ciZero[1]).toBeLessThan(60);
+
+    const mkTask = (id: string, sessionIndex: number, score: number) => ({
+      id,
+      name: id,
+      category: 'constraint_optimization' as const,
+      sessionIndex,
+      sessionId: `deg-s${sessionIndex}-abcd`,
+      variantId: `v${sessionIndex}`,
+      passed: score >= 80,
+      score,
+      latencyMs: 300,
+      reasoningObserved: score >= 80,
+      reportedModel: score >= 80 ? 'claude-opus-5-5' : 'claude-haiku-4-5',
+      assertions: [],
+    });
+
+    const summary = summarizeAntiDegradationSessions({
+      locale: 'zh',
+      protocolUsed: 'anthropic',
+      sessions: [
+        {
+          sessionIndex: 1,
+          sessionId: 'deg-s1-a',
+          score: 100,
+          passedCount: 3,
+          totalCount: 3,
+          degraded: false,
+          degradationReasons: [],
+          reasoningObservedCount: 3,
+          observedModels: ['claude-opus-5-5'],
+          durationMs: 900,
+          tasks: [mkTask('deg.constraint_optimization', 1, 100), mkTask('deg.strict_instruction', 1, 100), mkTask('deg.code_bug_diagnosis', 1, 100)],
+        },
+        {
+          sessionIndex: 2,
+          sessionId: 'deg-s2-b',
+          score: 40,
+          passedCount: 1,
+          totalCount: 3,
+          degraded: true,
+          degradationReasons: ['score=40/100 (<80)'],
+          reasoningObservedCount: 0,
+          observedModels: ['claude-haiku-4-5'],
+          durationMs: 420,
+          tasks: [mkTask('deg.constraint_optimization', 2, 0), mkTask('deg.strict_instruction', 2, 100), mkTask('deg.code_bug_diagnosis', 2, 20)],
+        },
+        {
+          sessionIndex: 3,
+          sessionId: 'deg-s3-c',
+          score: 100,
+          passedCount: 3,
+          totalCount: 3,
+          degraded: false,
+          degradationReasons: [],
+          reasoningObservedCount: 3,
+          observedModels: ['claude-opus-5-5'],
+          durationMs: 880,
+          tasks: [mkTask('deg.constraint_optimization', 3, 100), mkTask('deg.strict_instruction', 3, 100), mkTask('deg.code_bug_diagnosis', 3, 100)],
+        },
+      ],
+    });
+
+    expect(summary.sessionCount).toBe(3);
+    expect(summary.degradedSessionCount).toBe(1);
+    expect(summary.degradationProbabilityPct).toBe(33.3);
+    expect(summary.sessionDegradationCi95[0]).toBeGreaterThan(5);
+    expect(summary.sessionDegradationCi95[1]).toBeLessThan(85);
+    expect(summary.taskDegradationRatePct).toBe(22.2);
+    expect(summary.intermittentDegradationDetected).toBe(true);
+    expect(summary.minSessionScore).toBe(40);
+    expect(summary.maxSessionScore).toBe(100);
+    expect(summary.observedModelsAcrossSessions).toEqual(['claude-opus-5-5', 'claude-haiku-4-5']);
+    expect(summary.taskAggregates).toHaveLength(3);
+    expect(summary.status).toBe('warn');
   });
 });

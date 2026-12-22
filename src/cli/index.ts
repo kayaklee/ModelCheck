@@ -68,6 +68,14 @@ function normalizeDiagnosisMode(raw?: string): DiagnosisMode {
   process.exit(2);
 }
 
+function normalizePresetOption(raw?: string): AuditPreset {
+  const v = (raw ?? 'standard').trim().toLowerCase();
+  if (v === 'fast' || v === 'quick') return 'quick';
+  if (v === 'standard' || v === 'deep') return v;
+  console.error(`Error: Invalid --preset "${raw}". Use quick (alias: fast) | standard | deep.`);
+  process.exit(2);
+}
+
 function writeFileEnsuringDir(filePath: string, content: string): void {
   mkdirSync(path.dirname(filePath), { recursive: true });
   writeFileSync(filePath, content, 'utf8');
@@ -245,11 +253,12 @@ program
   .option('--lang <lang>', 'Report language: auto | zh | en (defaults to local OS language)', 'auto')
   .option('-m, --model <models>', 'Comma-separated model ID(s) to audit, or "all" for every discovered model')
   .option('--all-models', 'Audit all discovered models from /models')
-  .option('-p, --preset <preset>', 'Audit depth: quick | standard | deep', 'standard')
+  .option('-p, --preset <preset>', 'Audit depth: quick (alias: fast, 6 fast groups) | standard (Golden-12) | deep (Balanced-14 + Dynamic v4 7-dim)', 'standard')
   .option('--api-format <fmt>', 'Preferred protocol for fingerprint/benchmark/stability: auto | openai | responses | anthropic | gemini', 'auto')
   .option('--surfaces <list>', 'Comma-separated protocol surfaces: auxiliary,openai_chat,openai_responses,anthropic_messages,gemini_native')
   .option('--effort <level>', 'Optional reasoning effort for fingerprinting')
   .option('--samples <n>', 'Streaming performance benchmark samples', (v) => Number.parseInt(v, 10))
+  .option('--degradation-rounds <n>', 'Independent session rounds for anti-degradation probability estimation (1-10; default: 1 quick/standard, 2 deep)', (v) => Number.parseInt(v, 10))
   .option('--stability-seq <n>', 'Stability sequential baseline probes', (v) => Number.parseInt(v, 10))
   .option('--stability-waves <n>', 'Stability concurrent burst wave count', (v) => Number.parseInt(v, 10))
   .option('--stability-concurrency <n>', 'Stability simultaneous requests per burst wave', (v) => Number.parseInt(v, 10))
@@ -319,11 +328,12 @@ program
       harness: target.harness,
       locale: opts.lang as ReportLocale | 'auto',
       models,
-      preset: opts.preset as AuditPreset,
+      preset: normalizePresetOption(opts.preset),
       preferredProtocol: opts.apiFormat as 'auto' | ApiFormat,
       reasoningEffort: opts.effort,
       protocolSurfaces,
       benchmarkSamples: opts.samples,
+      antiDegradationRounds: Number.isFinite(opts.degradationRounds) ? opts.degradationRounds : undefined,
       stability: Object.keys(stabilityOverrides).length > 0 ? stabilityOverrides : undefined,
       boundary: contextTiers && contextTiers.length > 0 ? { contextTiers } : undefined,
       timeoutMs: opts.timeout,
