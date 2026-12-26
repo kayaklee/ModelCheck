@@ -190,25 +190,25 @@ Timeouts apply per request. Questions in a batch share the same timer, including
 
 ### 3. Measured Golden-12 reference scores
 
-The historical GPT and Claude references come from 619 local CLI runs with tools disabled (`toolCalls = 0`).
+The table lists the reference scores used in `standard` reports, highest first. The models were measured in separate runs under different conditions. A dash (—) marks an unreported value.
 
-| Model | Golden-12 Weighted Score | Capability Tier | SimpleQA (35%) | SuperGPQA (15%) | BBEH-Sem (20%) | ARC + U1 (15%) | LCB + T7 (15%) | Typical Wall-Clock (4×) |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **`gpt-6.3-astra`** (`high` / `medium`) | **80.5 / 76.5** | `Frontier` | 76.3 | 86.7 | 31.3 | 83.3 / 74.3 | 100.0 | ~83s |
-| **`gpt-6.2-sol`** | **68.0** | `Strong` | 66.3 | 83.3 | 31.3 | 50.0 | 100.0 | ~113s |
-| **`gpt-6-luna`** | **31.6** | `Degraded/Weak` | 26.3 | 36.7 | 25.0 | 0.0 | 0.0 | ~68s |
-| **`claude-opus-5.5`** | **72.4** | `Frontier` | 62.5 | 80.0 | 37.5 | 50.0 | 83.3 | ~3.7m |
-| **`claude-sonnet-5.5`** | **57.9** | `Strong` | 56.3 | 83.3 | 31.3 | 33.3 | 66.7 | ~3.8m |
-| **`claude-fable-5.2`** *(prior-gen code-focused)* | **49.5** | `Lightweight` | 53.8 | 80.0 | 18.8 | 33.3 | 75.0 (LCB 50%) | ~3.6m |
-| **`claude-haiku-5.5`** | **39.4** | `Lightweight` | 47.5 | 83.3 | 12.5 | 33.3 | 50.0 | ~3.5m |
+| Model | Score | Tier | SimpleQA<br>(35%) | SuperGPQA<br>(15%) | BBEH-Sem<br>(20%) | ARC + U1<br>(15%) | LCB + T7<br>(15%) | Rounds 1–4 | Time (4×) |
+| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | :--- | ---: |
+| `gemini-4-neon-medium` | **82.1** | `Frontier` | 75.6 | 100.0 | 53.1 | 100.0 | 100.0 | 84 / 81 / 82 / 81 | — |
+| `gpt-6.3-astra` (`high`) | **80.5** | `Frontier` | 76.3 | 86.7 | 31.3 | 83.3 | 100.0 | — | ~83s |
+| `gemini-4-carbon-medium` | **79.2** | `Frontier` | 65.6 | 100.0 | 75.0 | 75.0 | 100.0 | 84 / 75 / 83 / 75 | — |
+| `gpt-6.3-astra` (`medium`) | **76.5** | `Frontier` | 76.3 | 86.7 | 31.3 | 74.3 | 100.0 | — | ~83s |
+| `claude-opus-5.5` | **72.4** | `Frontier` | 62.5 | 80.0 | 37.5 | 50.0 | 83.3 | — | ~3.7m |
+| `gemini-4-hydrogen-medium` | **68.3** | `Strong` | 60.6 | 100.0 | 53.1 | 43.3 | 100.0 | 69 / 67 / 69 / 68 | — |
+| `gpt-6.2-sol` | **68.0** | `Strong` | 66.3 | 83.3 | 31.3 | 50.0 | 100.0 | — | ~113s |
+| `claude-sonnet-5.5` | **57.9** | `Strong` | 56.3 | 83.3 | 31.3 | 33.3 | 66.7 | — | ~3.8m |
+| `claude-fable-5.2` | **49.5** | `Lightweight` | 53.8 | 80.0 | 18.8 | 33.3 | 75.0 (LCB 50%) | — | ~3.6m |
+| `claude-haiku-5.5` | **39.4** | `Lightweight` | 47.5 | 83.3 | 12.5 | 33.3 | 50.0 | — | ~3.5m |
+| `gpt-6-luna` | **31.6** | `Degraded/Weak` | 26.3 | 36.7 | 25.0 | 0.0 | 0.0 | — | ~68s |
 
-**Gemini 4 local baselines** were measured on December 25–26, 2026 using Antigravity CLI 1.6.4 (`agy`). Each model ran the same 12 groups four times at `medium` effort. We averaged the four scores for each group, applied the group weights, and rounded the total to one decimal place. The report overview displays whole numbers. These references apply only to the `standard` preset.
+**GPT and Claude** scores come from 619 local CLI runs with tools disabled (`toolCalls = 0`). Weighting the displayed subscores gives different totals from the historical scores. The table preserves the totals used in reports. The original Astra results distinguish `high` and `medium` only for the total and ARC + U1, so both rows share the other values. Fable 5.2 is a prior-generation model focused on code.
 
-| Local model ID | Weighted score | Rounds 1–4 | SimpleQA | SuperGPQA | BBEH | ARC + U1 | LCB + T7 |
-| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: |
-| `gemini-4-hydrogen-medium` | **68.3** | 69 / 67 / 69 / 68 | 60.6 | 100 | 53.1 | 43.3 | 100 |
-| `gemini-4-neon-medium` | **82.1** | 84 / 81 / 82 / 81 | 75.6 | 100 | 53.1 | 100 | 100 |
-| `gemini-4-carbon-medium` | **79.2** | 84 / 75 / 83 / 75 | 65.6 | 100 | 75 | 75 | 100 |
+**Gemini 4** scores come from Antigravity CLI 1.6.4 (`agy`) runs on December 25–26, 2026. Each model ran the same 12 groups four times at `medium` effort. We averaged the four scores for each group, applied the group weights, and rounded the total to one decimal place. The report overview displays whole numbers. Only `standard` uses these Gemini scores.
 
 The [measurement record](./data/gemini_standard_baseline.json) lists question variants, weights, scores, and retries by round. Quota limits left 43 groups unanswered and one group timed out. We retried only those 44 groups and kept every graded response, including zeros. For Carbon's `ind.bbeh_movie_hyper` in rounds 1, 2 and 4, we increased the wait for first output from 8 to 20 minutes, as recorded in `extendedWait`. The default timeout may leave this group unanswered.
 
