@@ -306,7 +306,7 @@ export function extractReportIssueDigest(report: AuditReport): ReportIssueDigest
         reasoningTokens: t.usage?.reasoningTokens,
         finishReason: t.attempts?.at(-1)?.finishReason,
         attempts: t.attempts?.length,
-        diagnostic: (t.diagnostic || t.error)?.slice(0, 220),
+        diagnostic: (t.error || t.diagnostic)?.slice(0, 220),
         failedAssertions: (t.assertions ?? [])
           .filter((a) => !a.passed)
           .slice(0, 5)

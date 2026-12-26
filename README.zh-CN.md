@@ -88,6 +88,8 @@
 | Claude | [Claude Code](https://code.claude.com/docs/en/llm-gateway-rollout) | `/v1/messages` |
 | Gemini | [Antigravity CLI](https://antigravity.google/docs/gemini-api/)（`agy`） | `/v1beta/models/{model}:streamGenerateContent` |
 
+远程 Gemini 能力评测会在每道题的临时 `agy` 配置中自动注册网关别名，例如 `external-gemini-4-carbon` 或 `tenant/gemini-4-neon`。请求保留完整别名和 `medium` 档位，无需修改本机配置。`gemini-4-neon-medium` 这类内置档位名仍由 `agy` 解析。
+
 仅支持 Chat Completions 的网关无法完成这三类能力题。无法识别的模型、缺少 CLI 或原生接口失败均不会回退到普通 HTTP 作答，未完成的题组不计分。可用 `--no-degradation` 跳过能力题。安装时可将工具放在 `PATH` 下，也可分别设置 `MODEL_CHECK_CODEX_BIN`、`MODEL_CHECK_CLAUDE_BIN`、`MODEL_CHECK_AGY_BIN`。远程 `agy` 暂不支持额外自定义请求头。`--api-format` 不改变答题路由，`--effort` 只影响指纹采样。实际推理预算仍由上游执行。
 
 ## 支持检测的对象与模型覆盖清单

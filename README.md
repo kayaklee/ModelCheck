@@ -88,6 +88,8 @@ All capability tasks, including SimpleQA, explicitly request `medium` reasoning.
 | Claude | [Claude Code](https://code.claude.com/docs/en/llm-gateway-rollout) | `/v1/messages` |
 | Gemini | [Antigravity CLI](https://antigravity.google/docs/gemini-api/) (`agy`) | `/v1beta/models/{model}:streamGenerateContent` |
 
+For remote Gemini tasks, ModelCheck registers gateway aliases such as `external-gemini-4-carbon` and `tenant/gemini-4-neon` in the temporary `agy` settings for each question. Requests keep the full alias and ask for `medium` effort. Your local settings stay unchanged. The CLI still resolves built-in effort variants such as `gemini-4-neon-medium`.
+
 Chat Completions alone cannot serve these tasks. Unrecognized models, missing clients and failed native requests leave tasks ungraded with no direct HTTP fallback. Use `--no-degradation` to skip them. Install clients on `PATH` or set `MODEL_CHECK_CODEX_BIN`, `MODEL_CHECK_CLAUDE_BIN` and `MODEL_CHECK_AGY_BIN`. Extra HTTP headers are unsupported for remote `agy`. The `--api-format` flag does not change the capability route. The `--effort` flag applies to fingerprinting only. The provider controls the actual reasoning budget.
 
 ## Supported Targets & Model Coverage

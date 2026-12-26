@@ -670,7 +670,7 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
 
   try {
     if (opts.benchmark) {
-      taskProcess = prepareBenchmarkProcess(opts.harness, opts.benchmark, timeoutMs);
+      taskProcess = prepareBenchmarkProcess(opts.harness, opts.benchmark, timeoutMs, explicitModel);
       args.push(...taskProcess.extraArgs);
     }
     if (opts.harness === 'codex') args.push('-');

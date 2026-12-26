@@ -3,12 +3,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runFullAudit } from '../src/core/auditor.js';
+import { extractReportIssueDigest } from '../src/core/diagnosis.js';
 import { benchmarkHarness, prepareBenchmarkProcess } from '../src/core/harness/benchmark.js';
 import { executeHarnessPrompt } from '../src/core/harness/runner.js';
 import { runAntiDegradationSuite } from '../src/core/intelligence/anti-degradation.js';
 import { formatMarkdownReport, formatTerminalReport } from '../src/core/reporters.js';
 
 const remote = { mode:'remote', baseUrl:'https://gateway.invalid/prefix/v1', apiKey:'sk-remote-credential' } as const;
+const capabilityOnly = {discovery:false, protocol:false, performance:false, tokenizer:false, fingerprint:false,
+  stability:false, boundary:false, promptInjection:false, antiDegradation:true};
 const roots: string[] = [];
 function fixture(script: string) {
   const root = mkdtempSync(join(tmpdir(), 'mc-benchmark-test-'));
@@ -71,7 +74,7 @@ describe('official CLI capability execution', () => {
     const extraHeaders = { 'X-Tenant':'secret-header' };
     const codex = prepareBenchmarkProcess('codex', {...remote, extraHeaders}, 900000);
     const claude = prepareBenchmarkProcess('claude', {...remote, extraHeaders}, 600000);
-    const agy = prepareBenchmarkProcess('agy', remote, 600000);
+    const agy = prepareBenchmarkProcess('agy', remote, 600000, 'gemini-4-neon-medium');
     const processes = [codex, claude, agy];
     try {
       expect(new Set(processes.map(p => p.env.HOME)).size).toBe(3);
@@ -95,7 +98,7 @@ describe('official CLI capability execution', () => {
       expect(claude.extraArgs).toContain('--bare');
       expect(agy.env.GOOGLE_GEMINI_BASE_URL).toBe(claude.env.ANTHROPIC_BASE_URL);
       expect(agy.env.GEMINI_API_KEY).toBe(remote.apiKey);
-      expect(JSON.parse(readFileSync(join(agy.env.HOME!,'.gemini/antigravity-cli/settings.json'),'utf8'))).toMatchObject({modelProvider:'gemini'});
+      expect(JSON.parse(readFileSync(join(agy.env.HOME!,'.gemini/antigravity-cli/settings.json'),'utf8'))).toEqual({modelProvider:'gemini'});
       expect(() => prepareBenchmarkProcess('agy', {...remote, extraHeaders}, 1000)).toThrow(/headers/);
     } finally {
       for (const p of processes) p.cleanup();
@@ -103,19 +106,69 @@ describe('official CLI capability execution', () => {
     expect(processes.every(p => !existsSync(p.env.HOME!))).toBe(true);
   });
 
+  it('registers only the selected gateway ID in each isolated agy process', async () => {
+    const binaryPath = fixture(`
+      const fs = require('node:fs');
+      const args = process.argv.slice(2);
+      fs.readFileSync(0, 'utf8');
+      const settings = JSON.parse(fs.readFileSync(process.env.HOME + '/.gemini/antigravity-cli/settings.json', 'utf8'));
+      const response = JSON.stringify({settings, home:process.env.HOME, model:args[args.indexOf('--model') + 1],
+        effort:args[args.indexOf('--effort') + 1]});
+      console.log(JSON.stringify({event:'result',result:{status:'SUCCESS',response}}));
+    `);
+    const models = ['external-gemini-4-carbon', 'external-gemini-4-neon', 'tenant/gemini-4-neon'];
+    const homes = await Promise.all(models.map(async model => {
+      const res = await executeHarnessPrompt({harness:'agy', binaryPath, benchmark:remote, model, prompt:'question'});
+      expect(res.ok).toBe(true);
+      const result = JSON.parse(res.text);
+      expect(result).toMatchObject({model, effort:'medium'});
+      expect(result.settings).toEqual({
+        modelProvider: 'gemini',
+        customModelsConfig: {customModels: {
+          [model]: {modelId:model, modelName:'gemini-api://' + model, label:model},
+        }},
+      });
+      expect(existsSync(result.home)).toBe(false);
+      return result.home;
+    }));
+    expect(new Set(homes).size).toBe(models.length);
+  });
+
+  it.each(['tenant/../gemini-test', 'gemini-test?key=value', 'https://example.invalid/gemini-test'])(
+    'rejects unsafe agy model paths before launching the client (%s)', async model => {
+      const res = await executeHarnessPrompt({harness:'agy', benchmark:remote, model, prompt:'question',
+        binaryPath:fixture('process.exit(2);')});
+      expect(res.ok).toBe(false);
+      expect(res.error).toMatch(/invalid Gemini model ID/i);
+    });
+
   it.each(['unsupported-model', 'gpt-test'])('keeps %s ungraded when a CLI cannot run', async model => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
     vi.stubEnv('MODEL_CHECK_CODEX_BIN', join(tmpdir(),'missing-model-check-binary'));
     const report = await runFullAudit({...remote, models:[model], preset:'quick', diagnosisMode:'none', locale:'en',
-      modules:{discovery:false, protocol:false, performance:false, tokenizer:false, fingerprint:false,
-        stability:false, boundary:false, promptInjection:false, antiDegradation:true}});
+      modules:capabilityOnly});
     const suite = report.models[0].authenticity!.antiDegradation!;
     expect(suite).toMatchObject({status:'evidence_insufficient', overallScore:null, validCount:0, plannedCount:18});
     expect(suite.execution?.error).toMatch(/Missing codex|No matching official CLI/);
     expect(formatMarkdownReport(report)).toContain(suite.execution!.error!);
     expect(formatTerminalReport(report)).toContain(suite.execution!.error!);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('retains redacted agy errors in the digest when no answer was available', async () => {
+    vi.stubEnv('MODEL_CHECK_AGY_BIN', fixture(`
+      require('node:fs').readFileSync(0,'utf8');
+      console.log(JSON.stringify({event:'result',result:{status:'ERROR',
+        error:'invalid model selection ' + process.env.GEMINI_API_KEY}}));
+    `));
+    const report = await runFullAudit({...remote, models:['external-gemini-4-neon'], preset:'quick',
+      modules:capabilityOnly, antiDegradationRounds:1, diagnosisMode:'none'});
+    const digest = extractReportIssueDigest(report);
+    expect(digest.models[0].antiDegradationIssues[0]).toMatchObject({
+      score:null, diagnostic:expect.stringContaining('invalid model selection [REDACTED]'),
+    });
+    expect(JSON.stringify(digest)).not.toContain(remote.apiKey);
   });
 
   it('refuses partial results and redacts credentials from CLI errors without an HTTP retry', async () => {

@@ -48,8 +48,9 @@ const server = createServer(async (req, res) => {
     send({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 7 } });
     send({ type: 'message_stop' });
   } else {
+    const modelVersion = url.pathname.split('/models/').at(-1).replace(/:streamGenerateContent$/, '');
     send({ candidates: [{ content: { parts: [{ text }], role: 'model' }, finishReason: 'STOP', index: 0 }],
-      usageMetadata: { promptTokenCount: 24, candidatesTokenCount: 7, totalTokenCount: 31 }, modelVersion: 'gemini-4-neon' });
+      usageMetadata: { promptTokenCount: 24, candidatesTokenCount: 7, totalTokenCount: 31 }, modelVersion });
   }
   res.end();
 });
@@ -63,6 +64,10 @@ try {
     ['gpt-6.3-astra', 'codex', '/v1/responses'],
     ['claude-opus-5-6', 'claude', '/v1/messages'],
     ['gemini-4-neon', 'agy', '/v1beta/models/gemini-4-neon:streamGenerateContent'],
+    ['gemini-4-neon-medium', 'agy', '/v1beta/models/gemini-4-neon:streamGenerateContent'],
+    ['external-gemini-4-carbon', 'agy', '/v1beta/models/external-gemini-4-carbon:streamGenerateContent'],
+    ['external-gemini-4-neon', 'agy', '/v1beta/models/external-gemini-4-neon:streamGenerateContent'],
+    ['tenant/gemini-4-neon', 'agy', '/v1beta/models/tenant/gemini-4-neon:streamGenerateContent'],
   ]) {
     requests.length = 0;
     const harness = benchmarkHarness(model);
@@ -70,7 +75,7 @@ try {
     const extraHeaders = cli === 'agy' ? undefined : { 'X-Tenant': 'test-tenant' };
     const response = await executeHarnessPrompt({
       harness, model, benchmark: { mode: 'remote', baseUrl, apiKey, extraHeaders }, timeoutMs: 30_000,
-      prompt: (cli === 'agy' ? 'x'.repeat(175_000) : '') + 'Reply only with ' + text + ' MC_TEST_END',
+      prompt: (model === 'gemini-4-neon' ? 'x'.repeat(175_000) : '') + 'Reply only with ' + text + ' MC_TEST_END',
     });
     assert.equal(response.ok, true, cli + ' ' + (response.error ?? 'no answer'));
     assert.equal(response.text.trim(), text);

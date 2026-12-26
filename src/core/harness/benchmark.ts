@@ -29,6 +29,23 @@ const agyPermissions = {
   permissions: { deny: ['read_file(*)', 'write_file(*)', 'read_url(*)', 'execute_url(*)', 'command(*)', 'unsandboxed(*)', 'mcp(*)'] },
 };
 
+function remoteAgySettings(model?: string) {
+  const settings = { modelProvider: 'gemini' };
+  // Let agy resolve built-in effort variants (e.g. gemini-4-neon-medium)
+  // to the base model and thinkingLevel. A custom entry would shadow them.
+  if (!model || /^gemini-[\w.-]+-(?:none|low|medium|high|xhigh|max)$/i.test(model)) return settings;
+
+  // agy inserts the ID into a request path. Preserve tenant prefixes, but
+  // reject URL components that could change the endpoint or its parameters.
+  if (/[\\?#%\x00-\x1f\x7f]/.test(model) || model.split('/').some(part => !part || part === '.' || part === '..')) {
+    throw new Error('Invalid Gemini model ID for agy');
+  }
+  // agy 1.6.4 validates --model before sending a request. The gateway base
+  // URL comes from GOOGLE_GEMINI_BASE_URL, so only the ID belongs here.
+  const entry = { modelId: model, modelName: 'gemini-api://' + model, label: model };
+  return { ...settings, customModelsConfig: { customModels: { [model]: entry } } };
+}
+
 function isolatedEnv(home: string): NodeJS.ProcessEnv {
   // Never pass account, CI, cloud, provider or plugin credentials to an API-backed CLI.
   const env: NodeJS.ProcessEnv = {};
@@ -45,7 +62,7 @@ function isolatedEnv(home: string): NodeJS.ProcessEnv {
 }
 
 /** A private working directory per question. No project context, shared sessions or global config writes. */
-export function prepareBenchmarkProcess(harness: HarnessName, target: BenchmarkTarget, timeoutMs: number) {
+export function prepareBenchmarkProcess(harness: HarnessName, target: BenchmarkTarget, timeoutMs: number, model?: string) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'model-check-task-'));
   const cleanup = () => rmSync(root, { recursive: true, force: true, maxRetries: 5 });
   try {
@@ -103,7 +120,7 @@ export function prepareBenchmarkProcess(harness: HarnessName, target: BenchmarkT
       // GEMINI_API_KEY by itself does not select the Gemini API backend.
       const dir = path.join(root, '.gemini', 'antigravity-cli');
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      writeFileSync(path.join(dir, 'settings.json'), JSON.stringify({ modelProvider: 'gemini' }), { mode: 0o600 });
+      writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(remoteAgySettings(model)), { mode: 0o600 });
     }
     return { cwd, env, extraArgs, cleanup };
   } catch (error) {
