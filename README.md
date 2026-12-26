@@ -261,6 +261,8 @@ docker run --rm -e MODEL_CHECK_BASE_URL -e MODEL_CHECK_API_KEY \
   --out-json audit.json --out-html audit.html
 ```
 
+The [five parameterized Jenkins jobs](./jenkins/README.md) cover model listing, protocol discovery, and quick, standard and deep audits. In the ModelCheck view, select **Build with Parameters** and enter `BASE_URL` and the password parameter `API_KEY`. Audits fetch the catalog and pause for up to 30 minutes without holding an executor. Open **Input** on the build, check the models to audit, and confirm. The separate protocol discovery job accepts an optional list of IDs in `MODELS`.
+
 Use the [Jenkinsfile](./Jenkinsfile) on a trusted Linux agent with Docker. Set `MODEL_CHECK_BASE_URL` on the agent or job and store the API key as a Secret text credential named `model-check-api-key`. Supply `MODELS` as comma-separated model IDs and select `PRESET` (default `quick`). Jenkins injects the key during evaluation and archives JSON, diagnostic digest, HTML and PDF. A missing capability score for any model or a missing PDF fails the build and retains available reports.
 
 ### 1. CLI Usage — HTTP API Mode

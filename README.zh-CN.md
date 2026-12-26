@@ -261,6 +261,8 @@ docker run --rm -e MODEL_CHECK_BASE_URL -e MODEL_CHECK_API_KEY \
   --out-json audit.json --out-html audit.html
 ```
 
+[Jenkins 的五个参数化任务](./jenkins/README.md)分别提供模型列表、协议探测、快速、标准和深度检测。在 ModelCheck 视图中选择检测任务，点击“参数化构建”，填写 `BASE_URL` 和密码框 `API_KEY`。三档检测会自动拉取模型列表，打开本次构建的 **Input** 页面可多选模型，确认后开始检测。等待期间不占执行器。协议探测仍可在 `MODELS` 中粘贴多行模型 ID。
+
 [Jenkinsfile](./Jenkinsfile) 适用于可执行 Docker 的受信任 Linux 节点。将 `MODEL_CHECK_BASE_URL` 固定在节点或任务环境中，创建 ID 为 `model-check-api-key` 的 Secret text 凭据。构建时填写 `MODELS`（多个 ID 以逗号分隔）并选择 `PRESET`（默认 `quick`）。流水线只在评测阶段注入密钥，归档 JSON、诊断摘要、HTML 和 PDF。任一模型没有可用能力总分或 PDF 缺失时，流水线会失败并保留已生成的报告。
 
 ### 1. CLI 命令行使用 — HTTP API 模式
