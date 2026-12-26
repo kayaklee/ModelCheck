@@ -242,11 +242,13 @@ export async function runHarnessCapabilitySuite(opts: RunHarnessCapabilitySuiteO
 
   // 6. Reasoning / Effort Control (standard & deep)
   if (preset !== 'quick' && !signal?.aborted) {
+    // agy rejects --effort low on a model ID pinned to a different effort.
+    const agyEffort = model.match(/-(none|low|medium|high|xhigh|max)$/i)?.[1]?.toLowerCase() ?? 'low';
     const res = await executeHarnessPrompt({
       harness,
       binaryPath: preflight.binaryPath,
       model,
-      effort: harness === 'claude' || harness === 'agy' ? 'low' : undefined,
+      effort: harness === 'agy' ? agyEffort : harness === 'claude' ? 'low' : undefined,
       prompt: 'Compute 17 * 29. Reply with ONLY the integer.',
       timeoutMs,
       signal,

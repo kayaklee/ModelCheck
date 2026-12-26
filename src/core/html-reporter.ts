@@ -1144,7 +1144,7 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       degWeight: '权重',
       degSourceCol: '权威基准来源',
       degScoreLabel: '综合能力评分',
-      degBenchRefTitle: '经验参考模型分数坐标（619 次禁工具实机标定）',
+      degBenchRefTitle: '参考模型（{n} 条实测参考分）',
       degCurrentBadge: '当前模型',
       degClosestTag: '最接近',
       degZoneWeak: '0–38 弱模/降智',
@@ -1499,7 +1499,7 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       degWeight: 'Weight',
       degSourceCol: 'Benchmark Source',
       degScoreLabel: 'Capability Score',
-      degBenchRefTitle: 'Empirical Reference Model Scale (619 Tool-Disabled Runs)',
+      degBenchRefTitle: 'Reference models ({n} measured scores)',
       degCurrentBadge: 'Audited',
       degClosestTag: 'Closest',
       degZoneWeak: '0–38 Weak/Deg',
@@ -2872,7 +2872,7 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
                 '</div>' +
               '</div>' +
               '<div>' +
-                '<div class="xs muted" style="margin-bottom:5px;font-weight:600">' + esc(t.degBenchRefTitle) + ' (' + esc(cmp.presetBasis) + ')</div>' +
+                '<div class="xs muted" style="margin-bottom:5px;font-weight:600">' + esc(t.degBenchRefTitle.replace('{n}', String((cmp.anchors || []).length))) + ' (' + esc(cmp.presetBasis) + ')</div>' +
                 '<div class="deg-ref-grid">' +
                   rankedEntries.map((item) => {
                     if (item.kind === 'current') {

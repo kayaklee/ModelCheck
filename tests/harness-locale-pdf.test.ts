@@ -12,6 +12,7 @@ import {
   preflightHarness,
 } from '../src/core/harness/runner.js';
 import { runFullAudit } from '../src/core/auditor.js';
+import { runHarnessCapabilitySuite } from '../src/core/harness/suite.js';
 import { formatHtmlReport } from '../src/core/reporters.js';
 
 const tmpDirs: string[] = [];
@@ -90,6 +91,47 @@ describe('Local CLI Harness fail-fast preflight & execution', () => {
     expect(normalizeHarnessName('openai-codex')).toBe('codex');
     expect(normalizeHarnessName(undefined)).toBeUndefined();
     expect(() => normalizeHarnessName('unknown')).toThrow(/Unsupported local harness/i);
+  });
+
+  it('discovers tab-separated agy models and probes the selected effort without double-counting thinking', async () => {
+    const agy = writeExecutable(makeTempDir(), 'agy', `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const emit = x => console.log(JSON.stringify(x));
+if (args[0] === '--version') console.log('1.6.4');
+else if (args[0] === 'usage') emit({status:'SUCCESS'});
+else if (args[0] === 'models') console.log('Fetching available models...\\ngemini-4-neon-medium\\tGemini Neon (Medium)\\ngemini-4-carbon-low  Gemini Carbon (Low)');
+else {
+  const effort = args.includes('--effort') ? args[args.indexOf('--effort') + 1] : undefined;
+  if (effort && effort !== 'medium') process.exit(1);
+  const usage = {input_tokens:100,output_tokens:40,thinking_tokens:30,total_tokens:140};
+  emit({event:'result',result:{status:'SUCCESS',response:effort === 'medium' ? '493' : 'OK',usage}});
+}
+`);
+    setEnvTemp('MODEL_CHECK_AGY_BIN', agy);
+    const { preflight, discovery } = await discoverHarnessModels('agy');
+    expect(discovery.models.map(m => m.id)).toEqual(['gemini-4-neon-medium', 'gemini-4-carbon-low']);
+    const suite = await runHarnessCapabilitySuite({
+      harness: 'agy', model: discovery.models[0].id, preflight, preset: 'standard', locale: 'zh',
+    });
+    const probe = suite.surface.probes.find(p => p.id === 'harness.reasoning_effort');
+    expect(probe?.status).toBe('pass');
+    expect(probe?.turns[0].usage).toMatchObject({
+      totalTokens: 140, outputTokens: 40, reasoningTokens: 30, visibleOutputTokens: 10, totalArithmeticMatches: true,
+    });
+  });
+
+  it('preserves separate agy thinking counters and ignores zeroed error usage', async () => {
+    const binaryPath = writeExecutable(makeTempDir(), 'agy', `#!/usr/bin/env node
+const fail = process.argv.includes('zero');
+const usage = fail ? {input_tokens:0,output_tokens:0,total_tokens:0} :
+  {input_tokens:100,output_tokens:40,thinking_tokens:30,total_tokens:170};
+console.log(JSON.stringify({event:'result',result:{status:fail?'ERROR':'SUCCESS',response:'test',usage}}));
+`);
+    const options = { harness: 'agy' as const, binaryPath };
+    expect((await executeHarnessPrompt({ ...options, prompt: 'separate' })).usage).toMatchObject({
+      totalTokens: 170, outputTokens: 70, reasoningTokens: 30, visibleOutputTokens: 40, totalArithmeticMatches: true,
+    });
+    expect((await executeHarnessPrompt({ ...options, prompt: 'zero' })).usage.reportedUsagePresent).toBe(false);
   });
 
   it('fails immediately on unauthenticated claude harness without running any probe', async () => {

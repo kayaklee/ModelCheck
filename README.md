@@ -158,9 +158,9 @@ Conventional API checkers rely on trivial sanity prompts or subjective LLM-as-a-
 - **T6 · 20-Clause 4-Way UNSAT Core & Multi-World Epistemic Abstention** (*AbstentionBench-Frontier*): Requires extracting the exact minimal 4-clause unsatisfiable core `["C4","C11","C16","C20"]`, applying retroactive effective-date math and ACV exemptions, and distinguishing globally invariant vs. underdetermined multi-world logic variables.
 - **T7 · ~48k-Token Pointer-Swap & Temporal Billing Stream** (*NVIDIA RULER-Extreme*): Rotates initial state registers and telemetry hashes per session to catch silent truncation and middle-context attention collapse.
 
-### 3. Empirical Tier-Discrimination Calibration (619 Tool-Disabled Live Runs)
+### 3. Measured Golden-12 reference scores
 
-Measured directly via local CLI harnesses with tools strictly disabled (`toolCalls = 0`). Both GPT and Claude families exhibit clean, **zero-inversion monotonic separation** across model tiers:
+The historical GPT and Claude references come from 619 local CLI runs with tools disabled (`toolCalls = 0`).
 
 | Model | Golden-12 Weighted Score | Capability Tier | SimpleQA (35%) | SuperGPQA (15%) | BBEH-Sem (20%) | ARC + U1 (15%) | LCB + T7 (15%) | Typical Wall-Clock (4×) |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -171,6 +171,16 @@ Measured directly via local CLI harnesses with tools strictly disabled (`toolCal
 | **`claude-sonnet-5.5`** | **57.9** | `Strong` | 56.3 | 83.3 | 31.3 | 33.3 | 66.7 | ~3.8m |
 | **`claude-fable-5.2`** *(prior-gen code-focused)* | **49.5** | `Lightweight` | 53.8 | 80.0 | 18.8 | 33.3 | 75.0 (LCB 50%) | ~3.6m |
 | **`claude-haiku-5.5`** | **39.4** | `Lightweight` | 47.5 | 83.3 | 12.5 | 33.3 | 50.0 | ~3.5m |
+
+**Gemini 4 local baselines** were measured on December 25–26, 2026 using Antigravity CLI 1.6.4 (`agy`). Each model ran the same 12 groups four times at `medium` effort. We averaged the four scores for each group, applied the group weights, and rounded the total to one decimal place. The report overview displays whole numbers. These references apply only to the `standard` preset.
+
+| Local model ID | Weighted score | Rounds 1–4 | SimpleQA | SuperGPQA | BBEH | ARC + U1 | LCB + T7 |
+| :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: |
+| `gemini-4-hydrogen-medium` | **68.3** | 69 / 67 / 69 / 68 | 60.6 | 100 | 53.1 | 43.3 | 100 |
+| `gemini-4-neon-medium` | **82.1** | 84 / 81 / 82 / 81 | 75.6 | 100 | 53.1 | 100 | 100 |
+| `gemini-4-carbon-medium` | **79.2** | 84 / 75 / 83 / 75 | 65.6 | 100 | 75 | 75 | 100 |
+
+The [measurement record](./data/gemini_standard_baseline.json) lists question variants, weights, scores, and retries by round. Quota limits left 43 groups unanswered and one group timed out. We retried only those 44 groups and kept every graded response, including zeros. For Carbon's `ind.bbeh_movie_hyper` in rounds 1, 2 and 4, we increased the wait for first output from 8 to 20 minutes, as recorded in `extendedWait`. The default timeout may leave this group unanswered.
 
 - **Capability Tier Scale**: `Frontier` (**≥ 70**) · `Strong` (**55–69**) · `Lightweight` (**38–54**) · `Degraded / Weak` (**< 38**).
 - **Dynamic v4 Throttling Sensitivity**: Healthy mid/frontier models score ~**100.0** across Dynamic v4 at standard reasoning effort, while lightweight models (`gpt-6-luna`) collapse to **37.3** (missing all 7 dimensions) and throttling effort down to `low` drops `haiku` to **66.3** and `astra` to **91.3** — immediately exposing silent reasoning-budget throttling or weak-model substitution.

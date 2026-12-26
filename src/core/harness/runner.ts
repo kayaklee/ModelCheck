@@ -407,7 +407,7 @@ export async function discoverHarnessModels(
     for (const rawLine of cleaned.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line || /^fetching/i.test(line) || /^available/i.test(line)) continue;
-      const m = /^([a-zA-Z0-9._:/-]+)\s{2,}(.+)$/.exec(line) ?? /^([a-zA-Z0-9._:/-]+)$/.exec(line);
+      const m = /^([a-zA-Z0-9._:/-]+)(?:(?:\t+| {2,})(.+))?$/.exec(line);
       if (m?.[1] && !rawModels.some((x) => x.id === m[1])) {
         rawModels.push({ id: m[1], displayName: m[2]?.trim() });
       }
@@ -1041,14 +1041,17 @@ function normalizeHarnessUsage(
     const thinking = asInt(raw.thinking_tokens) ?? 0;
     const cacheRead = asInt(raw.cache_read_tokens) ?? 0;
     const total = asInt(raw.total_tokens);
-    if (inp !== undefined || out !== undefined || total !== undefined) {
+    if (inp || out || total || thinking) {
       base.reportedUsagePresent = true;
       base.inputTokens = inp ?? 0;
       base.cacheReadTokens = cacheRead;
       base.uncachedInputTokens = Math.max(0, base.inputTokens - cacheRead);
-      base.visibleOutputTokens = out ?? 0;
+      // agy 1.6.4 includes thinking in output_tokens. Older responses can report
+      // it separately. Only subtract it when the returned total confirms inclusion.
+      const inclusive = out !== undefined && thinking <= out && total === base.inputTokens + out;
+      base.visibleOutputTokens = inclusive ? out - thinking : out ?? 0;
       base.reasoningTokens = thinking;
-      base.outputTokens = (out ?? 0) + thinking;
+      base.outputTokens = base.visibleOutputTokens + thinking;
       base.totalTokens = total ?? base.inputTokens + base.outputTokens;
       base.totalArithmeticMatches = total !== undefined ? Math.abs(total - (base.inputTokens + base.outputTokens)) <= 2 : true;
     }

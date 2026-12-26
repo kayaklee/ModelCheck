@@ -598,7 +598,7 @@ export interface AntiDegradationPillarScore {
 
 export interface AntiDegradationReferenceAnchor {
   model: string;
-  family: 'gpt' | 'claude';
+  family: 'gpt' | 'claude' | 'gemini';
   tier: AntiDegradationCapabilityTier;
   score: number;
   note?: string;
@@ -688,7 +688,7 @@ export interface AntiDegradationSummary {
   suiteName?: string;
   /** Empirically calibrated capability tier based on weighted frontier score. */
   capabilityTier?: AntiDegradationCapabilityTier;
-  /** Mapping of overallScore against empirically calibrated reference models (619 tool-disabled runs). */
+  /** Mapping of overallScore against empirical references for the selected preset. */
   benchmarkComparison?: AntiDegradationBenchmarkComparison;
   /** Weighted per-pillar breakdown across MECE benchmark pillars. */
   pillarScores?: AntiDegradationPillarScore[];

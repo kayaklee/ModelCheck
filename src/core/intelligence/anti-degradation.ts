@@ -129,15 +129,18 @@ export function classifyCapabilityTier(score: number): AntiDegradationCapability
 }
 
 /**
- * Empirically calibrated reference anchor scores from 619 strictly tool-disabled (toolCalls = 0)
- * live harness runs across GPT-6 and Claude 5.5/5.2 model tiers, aligned per preset weighting.
+ * GPT and Claude references come from 619 historical tool-disabled runs.
+ * Gemini references use the four local agy rounds in data/gemini_standard_baseline.json.
  */
 export const EMPIRICAL_REFERENCE_ANCHORS: Record<AuditPreset, readonly AntiDegradationReferenceAnchor[]> = {
   // Golden-12 (standard, exact measured scores)
   standard: [
+    { model: 'gemini-4-neon', family: 'gemini', tier: 'frontier', score: 82.1, note: 'agy 1.6.4 · medium' },
     { model: 'gpt-6.3-astra (high)', family: 'gpt', tier: 'frontier', score: 80.5, note: 'High reasoning' },
+    { model: 'gemini-4-carbon', family: 'gemini', tier: 'frontier', score: 79.2, note: 'agy 1.6.4 · medium' },
     { model: 'gpt-6.3-astra', family: 'gpt', tier: 'frontier', score: 76.5, note: 'Medium reasoning' },
     { model: 'claude-opus-5.5', family: 'claude', tier: 'frontier', score: 72.4 },
+    { model: 'gemini-4-hydrogen', family: 'gemini', tier: 'strong', score: 68.3, note: 'agy 1.6.4 · medium' },
     { model: 'gpt-6.2-sol', family: 'gpt', tier: 'strong', score: 68.0 },
     { model: 'claude-sonnet-5.5', family: 'claude', tier: 'strong', score: 57.9 },
     { model: 'claude-fable-5.2', family: 'claude', tier: 'lightweight', score: 49.5, note: 'Code-focused gen' },
