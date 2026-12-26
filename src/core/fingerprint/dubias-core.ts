@@ -567,9 +567,9 @@ export function analyzeWithDubias(outputs: RawFingerprintOutput[], claimedModel?
     expectedCategory,
     expectedMatch,
     topCandidates,
-    evidenceLabel: probabilities ? '84-模型参考库校准排名' : `部分样本排名 (${usedOutputs}/3)`,
+    evidenceLabel: probabilities ? `${bank.models.length} 模型参考库校准排名` : `部分样本排名 (${usedOutputs}/3)`,
     evidenceReason: probabilities
-      ? '置信度为 Dubias 84 模型参考库内的闭集校准后验概率，需结合 ModelTrace 开集拒绝与分词器探针综合判断。'
+      ? `置信度为 Dubias ${bank.models.length} 模型参考库内的闭集校准后验概率，需结合 ModelTrace 开集拒绝与分词器探针综合判断。`
       : `仅收集到 ${usedOutputs}/3 条合格回答，已给出相对排名但未计算闭集概率。`,
   };
 }

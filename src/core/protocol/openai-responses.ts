@@ -1,3 +1,4 @@
+import { budgets } from '../evaluation-policy.js';
 import type { AssertionResult, ProtocolProbeResult } from '../types.js';
 import { executeInstrumentedRequest } from '../http-client.js';
 import {
@@ -41,7 +42,7 @@ export async function runOpenAIResponsesSuite(
     body: {
       model: ctx.model,
       input: 'Reply with exactly the two letters: OK',
-      max_output_tokens: 64,
+      max_output_tokens: budgets.basic.maxTokens,
       stream: false,
       store: false,
     },
@@ -86,7 +87,7 @@ export async function runOpenAIResponsesSuite(
       body: {
         model: ctx.model,
         input: 'Write 3 concise sentences explaining why TLS certificates expire.',
-        max_output_tokens: 1024,
+        max_output_tokens: budgets.basic.maxTokens,
         stream: true,
         store: false,
       },
@@ -135,7 +136,7 @@ export async function runOpenAIResponsesSuite(
           { role: 'assistant', content: '[RESP_INST] Saved confirmation code BRAVO-771.' },
           { role: 'user', content: 'Repeat the confirmation code.' },
         ],
-        max_output_tokens: 64,
+        max_output_tokens: budgets.basic.maxTokens,
         stream: false,
         store: false,
       },
@@ -172,7 +173,7 @@ export async function runOpenAIResponsesSuite(
       body: {
         model: ctx.model,
         input: 'Order TR-2048 is shipped. Output order_id and status matching the schema.',
-        max_output_tokens: 256,
+        max_output_tokens: budgets.basic.maxTokens,
         stream: true,
         store: false,
         text: {
@@ -248,7 +249,7 @@ export async function runOpenAIResponsesSuite(
         input: [{ role: 'user', content: 'Call lookup_order for order_id TR-2048.' }],
         tools,
         tool_choice: { type: 'function', name: 'lookup_order' },
-        max_output_tokens: 256,
+        max_output_tokens: budgets.basic.maxTokens,
         stream: false,
         store: false,
       },
@@ -283,7 +284,7 @@ export async function runOpenAIResponsesSuite(
             },
           ],
           tools,
-          max_output_tokens: 180,
+          max_output_tokens: budgets.basic.maxTokens,
           stream: false,
           store: false,
         },
@@ -324,7 +325,7 @@ export async function runOpenAIResponsesSuite(
         model: ctx.model,
         input: 'Compute 23 * 31. Reply with only the integer.',
         reasoning: { effort: 'low' },
-        max_output_tokens: 512,
+        max_output_tokens: budgets.basic.maxTokens,
         stream: false,
         store: false,
       },
@@ -363,7 +364,7 @@ export async function runOpenAIResponsesSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_output_tokens: 384,
+        max_output_tokens: budgets.basic.maxTokens,
         stream: false,
         store: false,
         input: [
@@ -422,7 +423,7 @@ export async function runOpenAIResponsesSuite(
         headers: { ...baseHeaders, Accept: 'application/json' },
         body: {
           model: ctx.model,
-          max_output_tokens: 512,
+          max_output_tokens: budgets.basic.maxTokens,
           stream: false,
           store: false,
           input: [
@@ -478,7 +479,7 @@ export async function runOpenAIResponsesSuite(
         headers: { ...baseHeaders, Accept: 'application/json' },
         body: {
           model: ctx.model,
-          max_output_tokens: 384,
+          max_output_tokens: budgets.basic.maxTokens,
           stream: false,
           store: false,
           input: [
@@ -536,7 +537,7 @@ export async function runOpenAIResponsesSuite(
       url,
       format: 'responses',
       headers: { ...baseHeaders, Accept: 'application/json' },
-      body: { model: ctx.model, input: seedInput, prompt_cache_key: cacheKey, max_output_tokens: 64, stream: false, store: false },
+      body: { model: ctx.model, input: seedInput, prompt_cache_key: cacheKey, max_output_tokens: budgets.basic.maxTokens, stream: false, store: false },
       apiKeyToRedact: ctx.apiKey,
       timeoutMs: ctx.timeoutMs,
       signal: ctx.signal,
@@ -550,7 +551,7 @@ export async function runOpenAIResponsesSuite(
         model: ctx.model,
         input: [...seedInput, { role: 'user', content: 'Question 2: What is the status of order TR-2048? Answer in 5 words.' }],
         prompt_cache_key: cacheKey,
-        max_output_tokens: 64,
+        max_output_tokens: budgets.basic.maxTokens,
         stream: false,
         store: false,
       },

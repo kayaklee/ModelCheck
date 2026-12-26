@@ -1,3 +1,5 @@
+import { budgets } from '../evaluation-policy.js';
+import { reachedOutputLimit } from '../generation.js';
 import type {
   ApiFormat,
   HarnessName,
@@ -68,7 +70,6 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 function buildStabilityStreamPayload(format: ApiFormat, model: string, probeIndex: number): { headers: Record<string, string>; body: unknown } {
   const topic = STABILITY_TOPICS[(probeIndex - 1) % STABILITY_TOPICS.length];
   // Unique nonce prevents gateway cache hits from masking real backend scheduling & queueing behavior.
-  // max_tokens=512 leaves comfortable headroom for thinking-by-default models while keeping cost low.
   const prompt = `[Probe #${probeIndex}] In exactly 2 concise plain sentences, explain ${topic}.`;
 
   if (format === 'anthropic') {
@@ -76,7 +77,7 @@ function buildStabilityStreamPayload(format: ApiFormat, model: string, probeInde
       headers: { 'anthropic-version': '2023-06-01', Accept: 'text/event-stream' },
       body: {
         model,
-        max_tokens: 512,
+        max_tokens: budgets.basic.maxTokens,
         stream: true,
         messages: [{ role: 'user', content: prompt }],
       },
@@ -88,7 +89,7 @@ function buildStabilityStreamPayload(format: ApiFormat, model: string, probeInde
       body: {
         model,
         input: [{ role: 'user', content: prompt }],
-        max_output_tokens: 512,
+        max_output_tokens: budgets.basic.maxTokens,
         stream: true,
         store: false,
       },
@@ -99,7 +100,7 @@ function buildStabilityStreamPayload(format: ApiFormat, model: string, probeInde
       headers: { Accept: 'text/event-stream' },
       body: {
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { maxOutputTokens: 512 },
+        generationConfig: { maxOutputTokens: budgets.basic.maxTokens },
       },
     };
   }
@@ -107,7 +108,7 @@ function buildStabilityStreamPayload(format: ApiFormat, model: string, probeInde
     headers: { Accept: 'text/event-stream' },
     body: {
       model,
-      max_tokens: 512,
+      max_tokens: budgets.basic.maxTokens,
       stream: true,
       stream_options: { include_usage: true },
       messages: [{ role: 'user', content: prompt }],
@@ -160,7 +161,7 @@ export async function runStabilityAudit(opts: RunStabilityAuditOptions): Promise
           binaryPath: opts.harnessBinaryPath,
           model: opts.model,
           prompt,
-          timeoutMs: opts.timeoutMs ?? 60_000,
+          timeoutMs: opts.timeoutMs ?? budgets.basic.recommendedTimeoutMs,
           signal: opts.signal,
         })
       : await (() => {
@@ -172,22 +173,22 @@ export async function runStabilityAudit(opts: RunStabilityAuditOptions): Promise
             headers: { ...authHeaders, ...headers },
             body,
             apiKeyToRedact: opts.apiKey,
-            timeoutMs: opts.timeoutMs ?? 60_000,
+            timeoutMs: opts.timeoutMs ?? budgets.basic.recommendedTimeoutMs,
             signal: opts.signal,
           });
         })();
 
     const visibleLen = res.text.trim().length;
-    const reasoningLen = res.reasoningText.trim().length;
-    const emptyResponse = res.ok && visibleLen === 0 && reasoningLen === 0;
+    const emptyResponse = res.ok && visibleLen === 0;
+    const truncated = reachedOutputLimit(res, isHarness ? undefined : budgets.basic.maxTokens);
     const streamCompleted = res.isStream ? res.streamCompleted : res.ok;
-    const fullyOk = res.ok && !emptyResponse && streamCompleted;
+    const fullyOk = res.ok && !truncated && !emptyResponse && streamCompleted;
 
-    let errorCategory: string | undefined = res.errorCategory;
+    let errorCategory: string | undefined = res.errorCategory ?? (truncated ? 'output_limit' : undefined);
     if (!errorCategory && res.ok && emptyResponse) errorCategory = 'empty_response';
     else if (!errorCategory && res.ok && !streamCompleted) errorCategory = 'incomplete_stream';
 
-    let errMsg = res.error;
+    let errMsg = res.error ?? (truncated ? 'Output token budget exhausted' : undefined);
     if (!errMsg && emptyResponse) errMsg = 'HTTP 200 returned empty content';
     else if (!errMsg && !streamCompleted) errMsg = 'SSE stream ended prematurely without completion sentinel';
 
@@ -236,6 +237,7 @@ export async function runStabilityAudit(opts: RunStabilityAuditOptions): Promise
   for (let w = 1; w <= burstWaves; w += 1) {
     if (opts.signal?.aborted) break;
     if (w > 1 || sequentialCount > 0) await sleep(Math.max(intervalMs, 350), opts.signal);
+    if (opts.signal?.aborted) break;
 
     const waveStart = performance.now();
     const startIdx = seqIndex;

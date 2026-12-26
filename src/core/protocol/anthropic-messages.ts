@@ -1,3 +1,4 @@
+import { budgets } from '../evaluation-policy.js';
 import type { AssertionResult, ForensicsSignalSummary, ProtocolProbeResult } from '../types.js';
 import { executeInstrumentedRequest } from '../http-client.js';
 import {
@@ -47,7 +48,7 @@ export async function runAnthropicMessagesSuite(
     headers: { ...baseHeaders, Accept: 'application/json' },
     body: {
       model: ctx.model,
-      max_tokens: 64,
+      max_tokens: budgets.basic.maxTokens,
       stream: false,
       messages: [{ role: 'user', content: 'Reply with exactly the two letters: OK' }],
     },
@@ -132,7 +133,7 @@ export async function runAnthropicMessagesSuite(
       headers: { ...baseHeaders, Accept: 'text/event-stream' },
       body: {
         model: ctx.model,
-        max_tokens: 1024,
+        max_tokens: budgets.basic.maxTokens,
         stream: true,
         messages: [{ role: 'user', content: 'Write 3 concise sentences explaining how DNS caching works.' }],
       },
@@ -180,7 +181,7 @@ export async function runAnthropicMessagesSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 128,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         system: 'You MUST start every reply with the exact prefix CLAUDE_SYS_STR:',
         messages: [{ role: 'user', content: 'Say hello.' }],
@@ -196,7 +197,7 @@ export async function runAnthropicMessagesSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 128,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         system: [{ type: 'text', text: 'You MUST start every reply with the exact prefix CLAUDE_SYS_ARR:' }],
         messages: [
@@ -216,7 +217,7 @@ export async function runAnthropicMessagesSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 128,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         stop_sequences: ['STOP_MARKER'],
         messages: [{ role: 'user', content: 'Output literally: ONE TWO STOP_MARKER THREE FOUR' }],
@@ -273,7 +274,7 @@ export async function runAnthropicMessagesSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 256,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         tools,
         tool_choice: { type: 'auto' },
@@ -301,7 +302,7 @@ export async function runAnthropicMessagesSuite(
         headers: { ...baseHeaders, Accept: 'application/json' },
         body: {
           model: ctx.model,
-          max_tokens: 180,
+          max_tokens: budgets.basic.maxTokens,
           stream: false,
           tools,
           messages: [
@@ -355,7 +356,7 @@ export async function runAnthropicMessagesSuite(
       headers: { ...baseHeaders, Accept: 'text/event-stream' },
       body: {
         model: ctx.model,
-        max_tokens: 256,
+        max_tokens: budgets.basic.maxTokens,
         stream: true,
         tools: [
           {
@@ -405,7 +406,7 @@ export async function runAnthropicMessagesSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 128,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         output_config: {
           format: {
@@ -457,7 +458,7 @@ export async function runAnthropicMessagesSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 256,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         messages: [
           {
@@ -512,7 +513,7 @@ export async function runAnthropicMessagesSuite(
     // Try Adaptive first, then Extended fallback (also records which modes are supported!)
     const adaptiveBody = {
       model: ctx.model,
-      max_tokens: 2048,
+      max_tokens: budgets.basic.maxTokens,
       stream: false,
       thinking: { type: 'adaptive' },
       output_config: { effort: 'high' },
@@ -526,7 +527,7 @@ export async function runAnthropicMessagesSuite(
     };
     const extendedBody = {
       model: ctx.model,
-      max_tokens: 2048,
+      max_tokens: budgets.basic.maxTokens,
       stream: false,
       thinking: { type: 'enabled', budget_tokens: 1024 },
       messages: adaptiveBody.messages,
@@ -597,7 +598,7 @@ export async function runAnthropicMessagesSuite(
         headers: { ...baseHeaders, Accept: 'application/json' },
         body: {
           model: ctx.model,
-          max_tokens: 2048,
+          max_tokens: budgets.basic.maxTokens,
           stream: false,
           ...mintThinkingCfg,
           messages: [
@@ -625,7 +626,7 @@ export async function runAnthropicMessagesSuite(
         headers: { ...baseHeaders, Accept: 'application/json' },
         body: {
           model: ctx.model,
-          max_tokens: 2048,
+          max_tokens: budgets.basic.maxTokens,
           stream: false,
           ...mintThinkingCfg,
           messages: [
@@ -686,7 +687,7 @@ export async function runAnthropicMessagesSuite(
           headers: { ...baseHeaders, Accept: 'application/json' },
           body: {
             model: ctx.model,
-            max_tokens: 2048,
+            max_tokens: budgets.basic.maxTokens,
             stream: false,
             ...mintThinkingCfg,
             messages: [
@@ -758,7 +759,7 @@ export async function runAnthropicMessagesSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 96,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         system: systemBlocks,
         messages: [{ role: 'user', content: 'According to the manual, what is the ETA of order TR-2048? Answer in 1 short sentence.' }],
@@ -774,7 +775,7 @@ export async function runAnthropicMessagesSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 96,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         system: systemBlocks,
         messages: [{ role: 'user', content: 'According to the manual, what is the status of order TR-2048? Answer in 1 short sentence.' }],
@@ -816,7 +817,7 @@ export async function runAnthropicMessagesSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 384,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         messages: [
           {
@@ -874,7 +875,7 @@ export async function runAnthropicMessagesSuite(
         headers: { ...baseHeaders, Accept: 'application/json' },
         body: {
           model: ctx.model,
-          max_tokens: 512,
+          max_tokens: budgets.basic.maxTokens,
           stream: false,
           messages: [
             {
@@ -929,7 +930,7 @@ export async function runAnthropicMessagesSuite(
         headers: { ...baseHeaders, Accept: 'application/json' },
         body: {
           model: ctx.model,
-          max_tokens: 384,
+          max_tokens: budgets.basic.maxTokens,
           stream: false,
           messages: [
             {

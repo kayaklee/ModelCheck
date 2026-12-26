@@ -5,16 +5,17 @@ import type {
   AuthenticityReport,
   AuthenticityVerdict,
   FingerprintSampleRecord,
+  FingerprintRound,
+  FingerprintSummary,
   ForensicsSignalSummary,
   HarnessName,
   NormalizedUsage,
   PromptInjectionReport,
   TokenizerProbeSummary,
 } from '../types.js';
-import { executeInstrumentedRequest } from '../http-client.js';
-import { executeHarnessPrompt } from '../harness/runner.js';
+import { generateText } from '../generation.js';
+import { budgets, evaluationRounds } from '../evaluation-policy.js';
 import { pickText, type ReportLocale } from '../locale.js';
-import { endpointForFormat, resolveEndpoints } from '../url-resolver.js';
 import { generateFingerprintChallenges, minimumValidNumbers } from './challenges.js';
 import { analyzeWithDubias, parseNumbers } from './dubias-core.js';
 import { analyzeWithModelTraceOpenSet } from './modeltrace-v6.js';
@@ -22,7 +23,6 @@ import { modelsMatchLoosely } from './expected-model.js';
 import { runTokenizerProbe } from './tokenizer-probe.js';
 import { runPromptInjectionProbe } from './prompt-injection.js';
 import {
-  defaultRoundsForPreset,
   runAntiDegradationSuite,
   suiteNameForPreset,
 } from '../intelligence/anti-degradation.js';
@@ -43,6 +43,8 @@ export interface RunAuthenticityOptions {
   antiDegradationPreset?: AuditPreset;
   quickAntiDegradation?: boolean;
   antiDegradationRounds?: number;
+  fingerprintRounds?: number;
+  questionMode?: 'repeat' | 'variant';
   /** Forensics signals already collected from protocol probes (thinking signature tamper, drop-thinking, etc.) */
   protocolForensics?: Partial<ForensicsSignalSummary>;
   timeoutMs?: number;
@@ -51,55 +53,24 @@ export interface RunAuthenticityOptions {
   onProgress?: (phase: 'fingerprint' | 'tokenizer' | 'prompt_injection' | 'anti_degradation', message: string) => void;
 }
 
-function buildFingerprintPayload(
-  format: ApiFormat,
-  model: string,
-  prompt: string,
-  effort?: string,
-): { headers: Record<string, string>; body: unknown } {
-  if (format === 'anthropic') {
-    const body: Record<string, unknown> = {
-      model,
-      max_tokens: 4096,
-      stream: true,
-      messages: [{ role: 'user', content: prompt }],
-    };
-    if (effort && effort !== 'default' && effort !== 'none') {
-      body.thinking = { type: 'adaptive' };
-      body.output_config = { effort };
-    }
-    return {
-      headers: { 'anthropic-version': '2023-06-01', Accept: 'text/event-stream' },
-      body,
-    };
+// A calibrated result belongs to ONE triple. Never pool samples or multiply correlated probabilities.
+// Only a strict majority of all planned rounds votes. Use its lower median confidence as the example.
+export function fingerprintConsensus<T extends { probability: number | null }>(
+  results: (T | undefined)[], key: (result: T) => string, planned: number,
+) {
+  const votes = new Map<string, T[]>();
+  for (const result of results) {
+    if (!result) continue;
+    const id = key(result);
+    if (!votes.has(id)) votes.set(id, []);
+    votes.get(id)!.push(result);
   }
-  if (format === 'responses') {
-    const body: Record<string, unknown> = {
-      model,
-      input: [{ role: 'user', content: prompt }],
-      stream: true,
-      store: false,
-    };
-    if (effort && effort !== 'default') body.reasoning = { effort };
-    return { headers: { Accept: 'text/event-stream' }, body };
-  }
-  if (format === 'gemini') {
-    const body: Record<string, unknown> = {
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-    };
-    if (effort && effort !== 'default') {
-      body.generationConfig = { thinkingConfig: { thinkingLevel: effort.toUpperCase() } };
-    }
-    return { headers: { Accept: 'text/event-stream' }, body };
-  }
-  const body: Record<string, unknown> = {
-    model,
-    messages: [{ role: 'user', content: prompt }],
-    stream: true,
-    stream_options: { include_usage: true },
+  const group = [...votes.values()].sort((a, b) => b.length - a.length)[0] ?? [];
+  group.sort((a,b) => (a.probability ?? 0) - (b.probability ?? 0));
+  return {
+    votes: group.length,
+    result: group.length > planned / 2 ? group[Math.floor((group.length-1)/2)] : undefined,
   };
-  if (effort && effort !== 'default') body.reasoning_effort = effort;
-  return { headers: { Accept: 'text/event-stream' }, body };
 }
 
 export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promise<{
@@ -108,14 +79,9 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
 }> {
   const locale: ReportLocale = opts.locale ?? 'zh';
   const isHarness = Boolean(opts.harness);
-  const endpoints = !isHarness && opts.baseUrl ? resolveEndpoints(opts.baseUrl) : undefined;
-  const authHeaders: Record<string, string> = { ...(opts.extraHeaders ?? {}) };
-  if (!isHarness && opts.apiKey) {
-    if (opts.format === 'anthropic') authHeaders['x-api-key'] = opts.apiKey;
-    else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
-    else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
-  }
-
+  const preset = opts.antiDegradationPreset ?? (opts.quickAntiDegradation ? 'quick' : 'standard');
+  const plannedRounds = evaluationRounds(preset, opts.fingerprintRounds);
+  let fingerprintSummary: FingerprintSummary | undefined;
   const usageEntries: { module: string; success: boolean; usage?: NormalizedUsage }[] = [];
   const fingerprintSamples: FingerprintSampleRecord[] = [];
   const observedModels = new Set<string>(opts.protocolForensics?.reportedModelsObserved ?? []);
@@ -127,123 +93,68 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
 
   // ---------- Layer 1: Active Behavioral Number Fingerprinting ----------
   if (opts.runFingerprint && !opts.signal?.aborted) {
-    const streamUrl = endpoints ? endpointForFormat(endpoints, opts.format, opts.model, true) : '';
     const challenges = generateFingerprintChallenges(3);
-    const usedLengths = challenges.map((c) => c.expectedCount);
-    const validOutputs: { text: string; expectedCount: number }[] = [];
-
-    // Run sequentially or with max 1 extra replacement retry so we don't overload upstream rate limits
-    const queue = [...challenges];
-    let replacementAttempts = 0;
-
-    for (let i = 0; i < queue.length && validOutputs.length < 3; i += 1) {
-      if (opts.signal?.aborted) break;
-      const ch = queue[i];
-      opts.onProgress?.(
-        'fingerprint',
-        pickText(
-          locale,
-          `指纹采样 ${i + 1}/3 (${ch.language}, 目标 ${ch.expectedCount} 个整数)...`,
-          `Fingerprint sample ${i + 1}/3 (${ch.language}, target ${ch.expectedCount} ints)...`,
-        ),
-      );
-
-      let capped = false;
-      const onTextDelta = (accumulated: string) => {
-        const completeNums = parseNumbers(accumulated.replace(/\d+$/, ''));
-        if (completeNums.length >= ch.expectedCount) {
-          capped = true;
-          return true;
+    const rounds: FingerprintRound[] = [];
+    for (let round = 1; round <= plannedRounds && !opts.signal?.aborted; round++) {
+      const valid: { text: string; expectedCount: number }[] = [];
+      const queue = [...challenges];
+      for (const ch of queue) {
+        if (opts.signal?.aborted) break;
+        const sampleIndex = challenges.indexOf(ch) + 1;
+        opts.onProgress?.('fingerprint', pickText(locale,
+          `指纹第 ${round}/${plannedRounds} 轮 · 样本 ${sampleIndex}/3`,
+          `Fingerprint round ${round}/${plannedRounds} · sample ${sampleIndex}/3`));
+        let capped = false;
+        const { res, attempts, latencyMs, outcome } = await generateText({
+          ...opts, prompt: ch.prompt, effort: opts.reasoningEffort,
+          maxTokens: budgets.short.maxTokens,
+          timeoutMs: opts.timeoutMs ?? budgets.short.recommendedTimeoutMs,
+          idleTimeoutMs: budgets.short.idleTimeoutMs,
+          onTextDelta(text) {
+            capped = parseNumbers(text.replace(/\d+$/, '')).length >= ch.expectedCount;
+            return capped;
+          },
+        });
+        if (res.provenance.reportedModel) observedModels.add(res.provenance.reportedModel);
+        res.provenance.signalPaths.forEach(p => provenanceFields.add(p.path));
+        if (res.timing.proxyBufferingDetected) proxyBufferingIncidents++;
+        const nums = parseNumbers(res.text);
+        const minimumRequired = minimumValidNumbers(ch.expectedCount);
+        const accepted = outcome === 'completed' && nums.length >= minimumRequired;
+        for (const a of attempts) usageEntries.push({
+          module: 'fingerprint', success: accepted && a === attempts.at(-1), usage: a.usage,
+        });
+        fingerprintSamples.push({
+          index: fingerprintSamples.length + 1, round, sampleIndex, attempts,
+          challengeId: ch.id, expectedCount: ch.expectedCount, parsedCount: nums.length, minimumRequired,
+          accepted, state: accepted ? (capped ? 'truncated' : 'complete') : 'failed',
+          latencyMs, ttftMs: res.timing.ttftMs, tpotMs: res.timing.tpotMs,
+          tokensPerSecond: res.timing.tokensPerSecond, responseModel: res.provenance.reportedModel,
+          responseId: res.provenance.responseId, usage: res.usage, rawExcerpt: res.text.slice(0, 240),
+          error: accepted ? undefined : res.error ?? `${outcome} (${nums.length}/${minimumRequired})`,
+        });
+        if (accepted) {
+          valid.push({ text: nums.slice(0, ch.expectedCount).join(', '), expectedCount: ch.expectedCount });
+        } else if (queue.length === 3 && outcome === 'completed') {
+          queue.push(ch); // one replacement for malformed numbers, never a fourth vote
         }
-        return false;
-      };
-
-      const res = opts.harness
-        ? await executeHarnessPrompt({
-            harness: opts.harness,
-            binaryPath: opts.harnessBinaryPath,
-            model: opts.model,
-            prompt: ch.prompt,
-            effort: opts.reasoningEffort,
-            timeoutMs: Math.max(opts.timeoutMs ?? 90_000, 180_000),
-            signal: opts.signal,
-            usageGraceMs: 1500,
-            onTextDelta,
-          })
-        : await (() => {
-            const { headers, body } = buildFingerprintPayload(opts.format, opts.model, ch.prompt, opts.reasoningEffort);
-            return executeInstrumentedRequest({
-              method: 'POST',
-              url: streamUrl,
-              format: opts.format,
-              headers: { ...authHeaders, ...headers },
-              body,
-              apiKeyToRedact: opts.apiKey,
-              timeoutMs: Math.max(opts.timeoutMs ?? 90_000, 180_000),
-              signal: opts.signal,
-              usageGraceMs: 1500,
-              onTextDelta,
-            });
-          })();
-
-      usageEntries.push({ module: 'fingerprint', success: res.ok, usage: res.usage });
-      if (res.provenance.reportedModel) observedModels.add(res.provenance.reportedModel);
-      res.provenance.signalPaths.forEach((p) => provenanceFields.add(p.path));
-      if (res.timing.proxyBufferingDetected) proxyBufferingIncidents += 1;
-
-      const parsedNums = parseNumbers(res.text);
-      const minRequired = minimumValidNumbers(ch.expectedCount);
-      const accepted = res.ok && parsedNums.length >= minRequired;
-      const normalizedText =
-        parsedNums.length > ch.expectedCount
-          ? parsedNums.slice(0, ch.expectedCount).join(', ')
-          : res.text;
-
-      fingerprintSamples.push({
-        index: i + 1,
-        challengeId: ch.id,
-        expectedCount: ch.expectedCount,
-        parsedCount: parsedNums.length,
-        minimumRequired: minRequired,
-        accepted,
-        state: accepted ? (capped ? 'truncated' : 'complete') : 'failed',
-        latencyMs: res.timing.totalMs,
-        ttftMs: res.timing.ttftMs,
-        tpotMs: res.timing.tpotMs,
-        tokensPerSecond: res.timing.tokensPerSecond,
-        responseModel: res.provenance.reportedModel,
-        responseId: res.provenance.responseId,
-        usage: res.usage,
-        error: accepted ? undefined : res.error ?? `有效整数不足 (${parsedNums.length}/${minRequired})`,
-        rawExcerpt: res.text.slice(0, 240),
-      });
-
-      if (accepted) {
-        validOutputs.push({ text: normalizedText, expectedCount: ch.expectedCount });
-      } else if (replacementAttempts < 1) {
-        replacementAttempts += 1;
-        const [replacement] = generateFingerprintChallenges(1, usedLengths);
-        usedLengths.push(replacement.expectedCount);
-        queue.push(replacement);
       }
+      const record: FingerprintRound = { round, acceptedCount: valid.length };
+      if (valid.length === 3) {
+        const claimed = opts.model === 'default' ? [...observedModels][0] ?? opts.model : opts.model;
+        record.dubias = analyzeWithDubias(valid, claimed);
+        record.modelTraceOpenSet = await analyzeWithModelTraceOpenSet(valid, claimed);
+      }
+      rounds.push(record);
+      opts.onProgress?.('fingerprint', `Dubias + ModelTrace v6 · ${round}/${plannedRounds} · ${valid.length}/3`);
     }
-
-    const effectiveClaimedModel =
-      opts.model === 'default' && observedModels.size > 0
-        ? Array.from(observedModels)[0]
-        : opts.model;
-    if (validOutputs.length > 0) {
-      opts.onProgress?.(
-        'fingerprint',
-        pickText(
-          locale,
-          `正在运行 Dubias (84 模型) + ModelTrace v6 开集归因计算...`,
-          `Running Dubias (84-model) + ModelTrace v6 open-set attribution...`,
-        ),
-      );
-      dubiasResult = analyzeWithDubias(validOutputs, effectiveClaimedModel);
-      modelTraceResult = await analyzeWithModelTraceOpenSet(validOutputs, effectiveClaimedModel);
-    }
+    const dubias = fingerprintConsensus(rounds.map(r => r.dubias),
+      d => [d.decision, d.prediction, d.expectedMatch].join('/'), plannedRounds);
+    const trace = fingerprintConsensus(rounds.map(r => r.modelTraceOpenSet),
+      m => m.acceptedModel ?? 'rejected', plannedRounds);
+    dubiasResult = dubias.result;
+    modelTraceResult = trace.result;
+    fingerprintSummary = { plannedRounds, rounds, dubiasVotes: dubias.votes, modelTraceVotes: trace.votes };
   }
 
   // ---------- Layer 2: Adaptive Bayesian Tokenizer Probing ----------
@@ -300,8 +211,8 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
   // ---------- Layer 4: Frontier Industry + Dynamic v4 Anti-Degradation Battery ----------
   let antiDegradationResult: AntiDegradationSummary | undefined;
   if (opts.runAntiDegradation && !opts.signal?.aborted) {
-    const degPreset: AuditPreset = opts.antiDegradationPreset ?? (opts.quickAntiDegradation ? 'quick' : 'standard');
-    const plannedRounds = opts.antiDegradationRounds ?? defaultRoundsForPreset(degPreset);
+    const degPreset = preset;
+    const plannedRounds = evaluationRounds(degPreset, opts.antiDegradationRounds);
     const suiteLabel = suiteNameForPreset(degPreset, locale);
     opts.onProgress?.(
       'anti_degradation',
@@ -322,6 +233,7 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
       preset: degPreset,
       quick: opts.quickAntiDegradation,
       rounds: plannedRounds,
+      questionMode: opts.questionMode,
       timeoutMs: opts.timeoutMs,
       signal: opts.signal,
       extraHeaders: opts.extraHeaders,
@@ -330,12 +242,13 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
           'anti_degradation',
           pickText(
             locale,
-            `能力体检 [Session ${meta.sessionIndex}/${meta.totalSessions} · ${task.name}]: ${task.score}/100`,
-            `Capability check [Session ${meta.sessionIndex}/${meta.totalSessions} · ${task.name}]: ${task.score}/100`,
+            `能力体检 [Session ${meta.sessionIndex}/${meta.totalSessions} · ${task.name}]: ${task.score === null ? task.outcome : task.score + '/100'}`,
+            `Capability check [Session ${meta.sessionIndex}/${meta.totalSessions} · ${task.name}]: ${task.score === null ? task.outcome : task.score + '/100'}`,
           ),
         ),
     });
     antiDegradationResult = deg.summary;
+    if (deg.summary.execution?.error) opts.onProgress?.('anti_degradation', deg.summary.execution.error);
     deg.usages.forEach((u) => usageEntries.push({ module: 'anti_degradation', success: u.success, usage: u.usage }));
   }
 
@@ -361,6 +274,7 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
 
   const synthesized = synthesizeAuthenticityVerdict({
     claimedModel: effectiveClaimed,
+    fingerprintSummary,
     locale,
     dubias: dubiasResult,
     modelTrace: modelTraceResult,
@@ -375,6 +289,7 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
       ...synthesized,
       protocolUsed: opts.format,
       fingerprintSamples,
+      fingerprintSummary,
       dubias: dubiasResult,
       modelTraceOpenSet: modelTraceResult,
       tokenizer: tokenizerResult,
@@ -388,6 +303,7 @@ export async function runAuthenticityAudit(opts: RunAuthenticityOptions): Promis
 
 function synthesizeAuthenticityVerdict(input: {
   claimedModel: string;
+  fingerprintSummary?: FingerprintSummary;
   locale: ReportLocale;
   dubias?: AuthenticityReport['dubias'];
   modelTrace?: AuthenticityReport['modelTraceOpenSet'];
@@ -406,7 +322,7 @@ function synthesizeAuthenticityVerdict(input: {
   const reasons: string[] = [];
   const warnings: string[] = [];
 
-  if (!input.dubias && !input.tokenizer && !input.promptInjection && !input.antiDegradation) {
+  if (!input.fingerprintSummary && !input.dubias && !input.tokenizer && !input.promptInjection && !input.antiDegradation) {
     return {
       overallVerdict: 'not_run',
       confidenceScore: 0,
@@ -420,7 +336,14 @@ function synthesizeAuthenticityVerdict(input: {
   let hardSpoofEvidence = 0;
   let strongMatchEvidence = 0;
 
-  // 1. Dubias 84-model fingerprint evidence
+  const fp = input.fingerprintSummary;
+  if (fp && (!input.dubias || !input.modelTrace)) {
+    warnings.push(pickText(locale,
+      '部分指纹检测缺少足够的有效样本或未取得过半一致结论，请查看各轮结果。',
+      'Some fingerprint checks lack enough samples or a strict majority. Review the individual rounds.'));
+  }
+
+  // 1. Dubias fingerprint evidence
   if (input.dubias) {
     const d = input.dubias;
     if (d.decision === 'not_model') {
@@ -440,8 +363,8 @@ function synthesizeAuthenticityVerdict(input: {
       reasons.push(
         pickText(
           locale,
-          `Dubias 84 模型指纹匹配：最接近 ${d.predictionName}（${pct}），与声明型号一致。`,
-          `Dubias 84-model fingerprint match: top candidate ${d.predictionName} (${pct}) matches claimed model.`,
+          `Dubias ${d.bankModelCount} 模型指纹匹配：最接近 ${d.predictionName}（${pct}），与声明型号一致。`,
+          `Dubias ${d.bankModelCount}-model fingerprint match: top candidate ${d.predictionName} (${pct}) matches claimed model.`,
         ),
       );
     } else if (d.expectedMatch === 'mismatch') {
@@ -459,8 +382,8 @@ function synthesizeAuthenticityVerdict(input: {
       reasons.push(
         pickText(
           locale,
-          `声明模型 ${input.claimedModel} 未收录于 84 模型指纹库，库内最接近模型为 ${d.predictionName}。`,
-          `Claimed model ${input.claimedModel} is not in the 84-model reference bank; nearest in-bank model is ${d.predictionName}.`,
+          `声明模型 ${input.claimedModel} 未收录于 ${d.bankModelCount} 模型指纹库，库内最接近模型为 ${d.predictionName}。`,
+          `Claimed model ${input.claimedModel} is not in the ${d.bankModelCount}-model reference bank; nearest in-bank model is ${d.predictionName}.`,
         ),
       );
     } else {
@@ -631,75 +554,23 @@ function synthesizeAuthenticityVerdict(input: {
   // 5. Frontier Industry + Dynamic v4 Anti-Degradation Intelligence Battery
   if (input.antiDegradation) {
     const deg = input.antiDegradation;
-    const tierNoteZh = deg.capabilityTier
-      ? `（档位：${
-          deg.capabilityTier === 'frontier'
-            ? '旗舰 Frontier'
-            : deg.capabilityTier === 'strong'
-              ? '强力中杯 Strong'
-              : deg.capabilityTier === 'lightweight'
-                ? '轻量 Lightweight'
-                : '降智/弱模型'
-        }）`
-      : '';
-    const tierNoteEn = deg.capabilityTier ? ` (tier: ${deg.capabilityTier})` : '';
-    const multiSessionNoteZh =
-      deg.sessionCount > 1
-        ? `（${deg.sessionCount} 轮独立 Session，降智概率 ${deg.degradationProbabilityPct}%，95% CI ${deg.sessionDegradationCi95[0]}%–${deg.sessionDegradationCi95[1]}%）`
-        : '';
-    const multiSessionNoteEn =
-      deg.sessionCount > 1
-        ? ` (${deg.sessionCount} independent sessions, degradation prob ${deg.degradationProbabilityPct}%, 95% CI ${deg.sessionDegradationCi95[0]}%–${deg.sessionDegradationCi95[1]}%)`
-        : '';
-
-    if (deg.intermittentDegradationDetected) {
-      score -= 16;
-      warnings.push(
-        pickText(
-          locale,
-          `检测到跨独立 Session 间歇性/概率性降智：加权均值 ${deg.overallScore}/100，但 ${deg.degradedSessionCount}/${deg.sessionCount} 轮出现异常（降智概率 ${deg.degradationProbabilityPct}%，单轮得分波动 ${deg.minSessionScore}–${deg.maxSessionScore}），疑似混合池切流或动态缩减思考预算！`,
-          `Intermittent / probabilistic degradation detected across independent sessions: weighted mean ${deg.overallScore}/100, ${deg.degradedSessionCount}/${deg.sessionCount} degraded (${deg.degradationProbabilityPct}% prob, spread ${deg.minSessionScore}–${deg.maxSessionScore})—suspected mixed-pool routing or dynamic reasoning throttling!`,
-        ),
-      );
-      warnings.push(...deg.degradationFlags);
-    } else if (deg.overallScore >= 70 && deg.degradationProbabilityPct === 0) {
-      score += 8;
-      reasons.push(
-        pickText(
-          locale,
-          `前沿能力分级与防降智体检达旗舰档位：${deg.overallScore}/100${tierNoteZh}${multiSessionNoteZh}，通过 ${deg.passedCount}/${deg.totalCount} 组确定性基准评估，未检出降智。`,
-          `Frontier capability & anti-degradation benchmark reached Frontier tier: ${deg.overallScore}/100${tierNoteEn}${multiSessionNoteEn} (${deg.passedCount}/${deg.totalCount} groups passed, zero degradation).`,
-        ),
-      );
-    } else if (deg.overallScore >= 55 && deg.degradationProbabilityPct === 0) {
-      score += 4;
-      reasons.push(
-        pickText(
-          locale,
-          `前沿能力分级与防降智体检达强力中杯档位：${deg.overallScore}/100${tierNoteZh}${multiSessionNoteZh}（通过 ${deg.passedCount}/${deg.totalCount} 组），动态防降智防线稳定。`,
-          `Capability & anti-degradation benchmark reached Strong tier: ${deg.overallScore}/100${tierNoteEn}${multiSessionNoteEn} (${deg.passedCount}/${deg.totalCount} groups passed) with stable anti-degradation guards.`,
-        ),
-      );
-      if (deg.degradationFlags.length > 0) warnings.push(...deg.degradationFlags);
-    } else if (deg.overallScore >= 40) {
-      score -= deg.degradationProbabilityPct >= 50 ? 12 : 6;
-      warnings.push(
-        pickText(
-          locale,
-          `能力分级与防降智体检落入轻量/偏弱档位：${deg.overallScore}/100${tierNoteZh}${multiSessionNoteZh}（通过 ${deg.passedCount}/${deg.totalCount} 组），如声明为旗舰模型请警惕推理预算受限或模型替身。`,
-          `Capability & anti-degradation benchmark landed in Lightweight tier: ${deg.overallScore}/100${tierNoteEn}${multiSessionNoteEn} (${deg.passedCount}/${deg.totalCount} passed); if claiming a frontier model, inspect for throttled reasoning or substitution.`,
-        ),
-      );
+    if (deg.overallScore === null || (deg.validCount ?? deg.totalCount) < (deg.plannedCount ?? deg.totalCount)) {
       warnings.push(...deg.degradationFlags);
     } else {
-      score -= 25;
-      warnings.push(
-        pickText(
-          locale,
-          `能力分级与防降智体检严重偏低：仅 ${deg.overallScore}/100${tierNoteZh}${multiSessionNoteZh}（通过 ${deg.passedCount}/${deg.totalCount} 组），疑似严重降智、强量化或被替换为低配小模型！`,
-          `Capability & anti-degradation benchmark critically low: ${deg.overallScore}/100${tierNoteEn}${multiSessionNoteEn} (${deg.passedCount}/${deg.totalCount} passed); suspected heavy degradation, quantization, or lightweight model substitution!`,
-        ),
-      );
+      const result = pickText(locale,
+        `能力得分 ${deg.overallScore}/100，完成 ${deg.sessionCount} 轮测试。`,
+        `Capability score ${deg.overallScore}/100 across ${deg.sessionCount} round(s).`);
+      const rate = deg.degradationProbabilityPct ?? 0;
+      if (deg.intermittentDegradationDetected) {
+        score -= 16;
+        warnings.push(result);
+      } else if (deg.overallScore >= 55 && rate === 0) {
+        score += deg.overallScore >= 70 ? 8 : 4;
+        reasons.push(result);
+      } else {
+        score -= deg.overallScore < 40 ? 25 : rate >= 50 ? 12 : 6;
+        warnings.push(result + pickText(locale, '单凭得分不能判断是否更换了模型。', ' Scores alone cannot establish a model change.'));
+      }
       warnings.push(...deg.degradationFlags);
     }
   }
@@ -724,8 +595,8 @@ function synthesizeAuthenticityVerdict(input: {
   const summaryMap: Record<AuthenticityVerdict, string> = {
     verified_authentic: pickText(
       locale,
-      `多维交叉验证高度可信（${confidenceScore}/100）：数字行为指纹、分词器/协议取证及能力体检均符合 ${input.claimedModel}，未发现掺水或降智迹象。`,
-      `High-confidence multi-layer verification (${confidenceScore}/100): behavioral fingerprint, forensics, and capability tests align with ${input.claimedModel} with no signs of spoofing or degradation.`,
+      `现有证据与 ${input.claimedModel} 的特征高度一致（${confidenceScore}/100）。`,
+      `Available evidence is consistent with ${input.claimedModel} (${confidenceScore}/100).`,
     ),
     likely_authentic: pickText(
       locale,

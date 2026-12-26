@@ -34,13 +34,13 @@
 - 自动识别模型家族、推断可用协议、解析推理档位（Reasoning Efforts）并自动比对内置指纹库收录状态。
 
 ### 2. 四维模型真实性与防降智取证（Authenticity & Anti-Degradation）
-- **Layer 1 · 主动数字行为指纹**：内置 [Dubias](https://github.com/Ikaleio/dubias) 84 模型校准检测器（Hellinger + Ordered Blocks + Positional Head + WebAssembly Shortlist Rerank v2 + 序列形态伪随机门控）与 [ModelTrace](https://github.com/xqy2006/ModelTrace) v6 开集拒绝归因引擎（支持库外模型拒绝判定），零外部下载即可本地离线评分。
+- **Layer 1 · 主动数字行为指纹**：内置 [Dubias](https://github.com/Ikaleio/dubias) 89 模型校准检测器（Hellinger + Ordered Blocks + Positional Head + WebAssembly Shortlist Rerank v2 + 序列形态伪随机门控）与 [ModelTrace](https://github.com/xqy2006/ModelTrace) v6 开集拒绝归因引擎（支持库外模型拒绝判定），零外部下载即可本地离线评分。
 - **Layer 2 · 自适应贝叶斯分词器探针**：内置 62 类分词器 / 72 组探针库，自适应规划请求识别底层真实分词器家族，并通过首尾双基线检测**隐式系统提示词注入开销**与**基线漂移**。
 - **Layer 3 · 协议与密码学签名取证**：
   - 核验响应 `model` / `modelVersion` 回传一致性。
   - 执行 **Anthropic Thinking Signature 篡改校验**（正常原样回放带签名思考块应返回 `200`，篡改 `signature` 字节后正版官方通道必须严格 `400` 拒绝，识破静默剥离思考块或套壳代理）。
   - 观测 Thinking 回放输入 Token 计量，并自动识别代理缓冲假流式。
-- **Layer 4 · 权威基准能力分级与动态防降智体系**：基于 **619 次禁工具（`toolCalls = 0`）实机标定**，融合五大业界权威基准（`Google DeepMind SimpleQA Verified`、`SuperGPQA-Hard`、`BBEH`、`ARC-AGI-2`、`LiveCodeBench v6 2025 AtCoder ARC`）与自研 **Dynamic v4 7 维参数化防降智套件**（含 48k RULER 时态聚合与 Node `vm` 沙箱实跑）。提供 **`quick`/`fast`（6 组快题，~40s）**、**`standard`（Golden-12，默认，~1.5–3.5m）**、**`deep`（Balanced-14 + Dynamic v4 完整 7 维，21 组）**三档预设，100% 离线确定性判分（零主观裁判模型、零 Docker），可清晰区分旗舰 / 中杯 / 轻量 / 降智模型档位。
+- **Layer 4 · 权威基准能力分级与动态防降智体系**：基于 **619 次禁工具（`toolCalls = 0`）实机标定**，融合五大业界权威基准（`Google DeepMind SimpleQA Verified`、`SuperGPQA-Hard`、`BBEH`、`ARC-AGI-2`、`LiveCodeBench v6 2025 AtCoder ARC`）与自研 **Dynamic v4 7 维参数化防降智套件**（含 48k RULER 时态聚合与 Node `vm` 沙箱实跑）。提供 **`quick`/`fast`（6 组快题，3 轮）**、**`standard`（Golden-12，默认，4 轮）**、**`deep`（Balanced-14 + Dynamic v4 完整 7 维，21 组，5 轮）**三档预设，100% 离线确定性判分（零主观裁判模型、零 Docker），可清晰区分旗舰 / 中杯 / 轻量 / 降智模型档位。
 
 ### 3. 多协议兼容性矩阵（50+ 细粒度探针）与供应商特征画像
 - 智能归一化任意 Base URL 形态（如 `https://host/api`、`https://host/v1`、`https://host/compatible-mode/v1` 或完整补全路径）。
@@ -78,24 +78,36 @@
 
 ---
 
+## 能力题的作答方式
+
+本地登录与远程 API 的全部能力题（含 SimpleQA）都显式请求 `medium`。本地模式沿用 `--harness` 指定的登录态。远程模式按模型 ID 选择官方 CLI，逐题创建临时工作目录和独立配置，用当前网关地址与密钥作答，结束后清理。协议、指纹、性能、稳定性等远程探针继续直连 API。报告的 `authenticity.antiDegradation.execution` 记录作答方式、工具、请求档位和启动错误。
+
+| 远程模型 | 工具 | 网关需要支持的流式接口 |
+| --- | --- | --- |
+| GPT / o 系列 | [Codex](https://developers.openai.com/codex/config-reference/) | `/v1/responses` |
+| Claude | [Claude Code](https://code.claude.com/docs/en/llm-gateway-rollout) | `/v1/messages` |
+| Gemini | [Antigravity CLI](https://antigravity.google/docs/gemini-api/)（`agy`） | `/v1beta/models/{model}:streamGenerateContent` |
+
+仅支持 Chat Completions 的网关无法完成这三类能力题。无法识别的模型、缺少 CLI 或原生接口失败均不会回退到普通 HTTP 作答，未完成的题组不计分。可用 `--no-degradation` 跳过能力题。安装时可将工具放在 `PATH` 下，也可分别设置 `MODEL_CHECK_CODEX_BIN`、`MODEL_CHECK_CLAUDE_BIN`、`MODEL_CHECK_AGY_BIN`。远程 `agy` 暂不支持额外自定义请求头。`--api-format` 不改变答题路由，`--effort` 只影响指纹采样。实际推理预算仍由上游执行。
+
 ## 支持检测的对象与模型覆盖清单
 
 ModelCheck 的支持范围分为**「不限型号的通用全维度检测」**与**「内置离线参考库的主动真伪指纹归因」**两个层次：
 
 ### 1. 通用全维度检测（不限具体模型型号）
-以下任意接入点上的**任何模型 ID** 均可执行完整的**协议/Harness 能力兼容矩阵、跨协议多模态防丢图、确定性防降智体检、TTFT/TPOT/TPS 性能基准、并发稳定性压测、超长上下文防截断边界与 Token 计费双向对账**：
+以下任意接入点上的**任何模型 ID** 均可执行完整的**协议/Harness 能力兼容矩阵、跨协议多模态防丢图、TTFT/TPOT/TPS 性能基准、并发稳定性压测、超长上下文防截断边界与 Token 计费双向对账**：
 - **HTTP API 接入点**：兼容 **OpenAI Chat Completions**、**OpenAI Responses API**、**Anthropic Messages API** 或 **Google Gemini Native** 协议的任意官方接口、聚合中转站、云代理或自建推理服务。
 - **本地已认证 CLI Harness**：本机已完成登录认证的 **Claude Code（`claude`）**、**Antigravity（`agy`）** 或 **OpenAI Codex（`codex`）** 中的任意可用模型。
 
 ### 2. 「真伪防套壳指纹归因」内置离线参考库覆盖清单
 
-未收录在指纹库中的模型会被清晰标注为 `未收录`，并照常完成其余全部能力、协议、延迟、稳定性、边界与计费检测；已收录模型则会直接输出 **Top-K 身份匹配概率**与真伪裁决：
+未收录在指纹库中的模型会被清晰标注为 `未收录`，并照常完成其余协议、延迟、稳定性、边界与计费检测；已收录模型则会直接输出 **Top-K 身份匹配概率**与真伪裁决：
 
-#### ① Dubias 行为指纹库（16 个家族 · 共 84 个模型，[`data/bank_meta.json`](./data/bank_meta.json)）
+#### ① Dubias 行为指纹库（17 个家族 · 共 89 个模型，[`data/bank_meta.json`](./data/bank_meta.json)）
 
 | 家族 | 数量 | 收录模型 |
 | :--- | :---: | :--- |
-| **Claude** | 13 | `claude-haiku-4.5`, `claude-sonnet-4.6`, `claude-opus-4.6`, `claude-opus-4.7`, `claude-opus-4.8`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-fable-5.1`, `claude-fable-5.2`, `claude-haiku-5.5`, `claude-sonnet-5.5`, `claude-opus-5.5` |
+| **Claude** | 15 | `claude-haiku-4.5`, `claude-sonnet-4.6`, `claude-opus-4.6`, `claude-opus-4.7`, `claude-opus-4.8`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-fable-5.1`, `claude-fable-5.2`, `claude-haiku-5.5`, `claude-sonnet-5.5`, `claude-opus-5.5`, `claude-sonnet-5.6`, `claude-opus-5.6` |
 | **GPT** | 13 | `gpt-4o`, `gpt-5.4`, `gpt-5.5`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.3-astra` |
 | **Gemini** | 12 | `gemini-2.5-pro`, `gemini-3.1-pro-preview`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.7-flash`, `gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-helium` |
 | **DeepSeek** | 8 | `deepseek-v3.2`, `deepseek-v4-flash`, `deepseek-v4-flash-0731`, `deepseek-v4-pro`, `deepseek-v4-pro-0813`, `deepseek-v4.1-flash`, `deepseek-v4.1-flash-1017`, `deepseek-v4.1-flash-1214` |
@@ -104,15 +116,16 @@ ModelCheck 的支持范围分为**「不限型号的通用全维度检测」**�
 | **Muse** | 5 | `muse-spark-1.2`, `muse-spark-1.3`, `muse-wonder`, `muse-ember`, `muse-ember-1.1` |
 | **MiMo** | 4 | `mimo-v2.5`, `mimo-v2.5-pro`, `mimo-v2.6-flash`, `mimo-v2.6-pro` |
 | **Grok** | 3 | `grok-4.5`, `grok-4.6`, `grok-4.7` |
-| **Kimi** | 3 | `kimi-k2.8-preview`, `kimi-k3`, `kimi-k3.1-pro` |
+| **Kimi** | 4 | `kimi-k2.8-preview`, `kimi-k3`, `kimi-k3.1-pro`, `kimi-k3.2-flash` |
 | **Hunyuan** | 3 | `hy4-preview`, `hy4`, `hy4-flash` |
 | **Seed** | 3 | `seed-2.0-mini`, `seed-2.0-lite`, `seed-2.1-turbo` |
 | **Step** | 2 | `step-5-preview`, `step-5` |
 | **MiniMax** | 2 | `minimax-m3.1-flash`, `minimax-m4` |
+| **Mistral** | 2 | `mistral-5-flash`, `mistral-5-nano` |
 | **SWE / Ergo** | 2 | `swe-2.1`, `ergo-1.0` |
 
-#### ② ModelTrace v6 开集拒绝库（22 个模型，[`data/modeltrace_bank.json`](./data/modeltrace_bank.json)）
-- 覆盖 **GPT-5.4 – GPT-6.2**（12 款）与 **Claude 4.5 – Claude 5.5**（10 款），并支持**库外未知模型开集拒识（Open-Set Rejection）**。
+#### ② ModelTrace v6 开集拒绝库（23 个模型，[`data/modeltrace_bank.json`](./data/modeltrace_bank.json)）
+- 覆盖 **GPT-5.4 – GPT-6.3**（13 款）与 **Claude 4.5 – Claude 5.5**（10 款），并支持**库外未知模型开集拒识（Open-Set Rejection）**。
 
 #### ③ 自适应贝叶斯分词器探针库（62 类分词器 / 30+ 厂商，[`data/tokenizer_bank.json`](./data/tokenizer_bank.json)）
 - 覆盖 OpenAI（`o200k_base`、`cl100k_base` 等）、Google（Gemma 1–4 / Gemini）、Meta（Llama 1–4）、Mistral（Tekken / SentencePiece）、DeepSeek（V2–V4）、Qwen（1–3.5+）、智谱 GLM（ChatGLM2–GLM-5）、Moonshot Kimi（K2/K3）、MiniMax、百度文心 ERNIE、腾讯混元 Hunyuan、字节豆包 Seed、InternLM、Yi、Cohere、Falcon、Granite 等主流开源与商用分词器。
@@ -128,13 +141,30 @@ ModelCheck 的支持范围分为**「不限型号的通用全维度检测」**�
 
 ### 1. 三档可选预设分级（Presets）
 
-| 预设 (`--preset`) | 套件名称 | 每轮调用数 / 判分项 | 默认轮数 | 4 并发参考耗时 | 核心覆盖与适用场景 |
+| 预设 (`--preset`) | 套件名称 | 每轮调用数 / 判分项 | 默认轮数 | 能力 + 指纹调用数 | 核心覆盖与适用场景 |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **`quick`**（别名 **`fast`**） | **Fast-6 极速核心体检** | 6 组 / 33 项 | 1 轮 | **~40 秒** | `SimpleQA` 20 题 + `SuperGPQA-Hard` 5 题 + `BBEH` 4 题 + `Dynamic v4` T1 组合规划 & T3 依赖图 VM 反例。适合快速冒烟与大批量初筛。 |
-| **`standard`**（默认推荐） | **Golden-12 五维权威基准** | 12 组 / 62+ 项 | 1 轮 | **~1.5–3.5 分钟** | 5 大 MECE 权威维度精确加权：**35% SimpleQA (40 题) + 15% SuperGPQA (10 题) + 20% BBEH (8 题) + 15% ARC-AGI-2 & U1 (2 题) + 15% LiveCodeBench v6 & T7 48k RULER (2 题)**。在耗时与梯度区分度间达到最优平衡。 |
-| **`deep`** | **Balanced-14 + Dynamic v4 完整 7 维** | 21 组 / 115 项 | 2 轮 | **~5–10 分钟** | 完整 `SimpleQA` 60 题 + `SuperGPQA` 10 题 + `BBEH` 12 题 + `ARC-AGI-2` & `U1` + `LiveCodeBench` + **全部 7 维 Dynamic v4（T1–T7 零重复）**，配合多独立 Session 采样输出降智概率与 Wilson 95% 置信区间，适合深度取证与混合池切流审计。 |
+| **`quick`**（别名 **`fast`**） | **Fast-6 极速核心体检** | 6 组 / 33 项 | 3 轮 | 18 + 9 | `SimpleQA` 20 题 + `SuperGPQA-Hard` 5 题 + `BBEH` 4 题 + `Dynamic v4` T1 组合规划 & T3 依赖图 VM 反例。适合快速冒烟与大批量初筛。 |
+| **`standard`**（默认推荐） | **Golden-12 五维权威基准** | 12 组 / 62+ 项 | 4 轮 | 48 + 12 | 5 大 MECE 权威维度精确加权：**35% SimpleQA (40 题) + 15% SuperGPQA (10 题) + 20% BBEH (8 题) + 15% ARC-AGI-2 & U1 (2 题) + 15% LiveCodeBench v6 & T7 48k RULER (2 题)**。在耗时与梯度区分度间达到最优平衡。 |
+| **`deep`** | **Balanced-14 + Dynamic v4 完整 7 维** | 21 组 / 115 项 | 5 轮 | 105 + 15 | 完整 `SimpleQA` 60 题 + `SuperGPQA` 10 题 + `BBEH` 12 题 + `ARC-AGI-2` & `U1` + `LiveCodeBench` + **全部 7 维 Dynamic v4（T1–T7 零重复）**，配合多独立 Session 采样输出降智概率与 Wilson 95% 置信区间，适合深度取证与混合池切流审计。 |
 
-> 任意预设均可通过 `--degradation-rounds <1-10>` 自定义独立 Session 轮数；每轮自动注入独立 Session Nonce 并对题目顺序/动态参数做确定性轮换，防止网关前缀缓存作弊。
+每轮使用独立会话。默认 `--question-mode repeat` 固定能力题的题目和参数，逐轮展示同一题的得分。`variant` 保留轮换变式。`--degradation-rounds` 和 `--fingerprint-rounds` 可分别指定 1–10 轮。Dubias 和 ModelTrace 每轮共用 3 份新回答，分别按计划轮数过半才给出一致结论。上表按单个模型计算，其他模块、补样和重试会增加用量。
+
+默认按请求计时。同一次请求内的多道题共用一份等待时间，例如 SimpleQA 每组 10 题。
+
+| 任务 | 首次输出等待 | 输出后最长静默 | 输出上限（tokens） |
+| --- | ---: | ---: | ---: |
+| 普通探针、性能与稳定性 | 90 秒 | 60 秒 | 4,096 |
+| 指纹、诊断 | 180 秒 | 120 秒 | 16,384 |
+| SuperGPQA | 300 秒 | 180 秒 | 由 CLI 控制 |
+| SimpleQA | 480 秒 | 240 秒 | 由 CLI 控制 |
+| BBEH | 480 秒 | 240 秒 | 由 CLI 控制 |
+| LiveCodeBench、Dynamic v4 T1–T7 | 600 秒 | 300 秒 | 由 CLI 控制 |
+| ARC-AGI-2、U1 光学空间推理 | 900 秒 | 300 秒 | 由 CLI 控制 |
+
+- `--timeout` 按毫秒覆盖首次输出等待时间。收到正文、可见推理或工具参数后，开始按静默时间计时。累计输出或推理 token 数创新高时，当前阶段重新计时。初始化用量、重复数据和心跳不续时。若 CLI 整段返回答案，首次可见输出可能已经接近任务完成。
+- Codex 的重连提示会保留在事件记录中。后续收到 `turn.completed` 且进程正常退出时，已恢复的重连不会让回答失去评分资格。未恢复的断连和明确失败仍按错误处理。
+- 指纹和诊断遇到明确输出截断时，HTTP 请求可加倍重试一次，最高 65,536 tokens。每次调用都计入用量。边界探针保留特设限制，性能和稳定性按首次请求统计。能力题由官方 CLI 管理输出上限和内部重试。
+- 答错或返回不合要求的完整答案照常计分。未完成的请求不计分。先在每个题组内取有效轮次均值，再按权重合成总分。每组至少有一次有效结果且总覆盖率达到 80% 才给总分和档位。至少两轮完整结果才统计未达标轮次占比。619 次标定是历史参照，不能据此认定模型被替换。
 
 ### 2. 权威题库来源与 100% 确定性本地验算机制
 
@@ -156,7 +186,7 @@ ModelCheck 的支持范围分为**「不限型号的通用全维度检测」**�
 - **T4 · 高密度 160 词库 10 词闭环与抗注入指令遵循（对标 IFEval-Frontier）**：从含大量干扰词的 160 词库中构造满足禁字母 `{e,a,s,r}`、禁连续重字、精确长度序列、首尾闭环、10 个不重复首字母、偶位严格字典序等 10 项同时约束的词环，并抵御 `<untrusted_note>` 提示词注入。
 - **T5 · 8 步有状态队列 Agent 工具路由（对标 BFCL v3 Multi-Turn Hard）**：前序已执行调用实时改变 org 滚动多币种退款余额与 `(service, env)` 并发变更锁，叠加豁免过期、范围错配、有状态数据库禁扩、JST→UTC 换算与 SSO 拦截。
 - **T6 · 20 条款四元最小冲突核 + 多世界认识论拒答（对标 AbstentionBench）**：精准提取 4 条款最小不可满足核 `["C4","C11","C16","C20"]`、处理追溯生效日期与隐式豁免，并在 5 工程师多世界推理中严格区分「跨世界不变量（可解）」与「多世界歧义变量（必须拒答）」。
-- **T7 · ~48k Token 超长上下文脏日志指针交换与时态聚合（对标 NVIDIA RULER-Extreme）**：每轮动态偏移初始寄存器与噪声哈希，防截断、防中段失忆。
+- **T7 · ~48k Token 超长上下文脏日志指针交换与时态聚合（对标 NVIDIA RULER-Extreme）**：变式模式每轮动态偏移初始寄存器与噪声哈希，防截断、防中段失忆。
 
 ### 3. Golden-12 实测参考分
 
@@ -217,6 +247,22 @@ npm run build
 npm run install-skill   # 安装全局 Skill 并绑定当前本地仓库
 ```
 
+### Docker 与 Jenkins
+
+[Dockerfile](./Dockerfile) 支持 Linux AMD64 和 ARM64，包含 Codex 0.180.0、Claude Code 2.1.358、agy 1.6.4、Chromium 与中文字体。BuildKit 在断网环境用模拟密钥和回环网关验证三款 CLI。最后一条命令会实际调用远程服务，请先设置网关环境变量与 `MODEL_ID`。
+
+```bash
+docker build -t model-check .
+docker run --rm --network=none --entrypoint node model-check scripts/smoke-harnesses.mjs
+mkdir -p output
+docker run --rm -e MODEL_CHECK_BASE_URL -e MODEL_CHECK_API_KEY \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/output:/output" \
+  model-check check --model "$MODEL_ID" --preset quick --lang zh \
+  --out-json audit.json --out-html audit.html
+```
+
+[Jenkinsfile](./Jenkinsfile) 适用于可执行 Docker 的受信任 Linux 节点。将 `MODEL_CHECK_BASE_URL` 固定在节点或任务环境中，创建 ID 为 `model-check-api-key` 的 Secret text 凭据。构建时填写 `MODELS`（多个 ID 以逗号分隔）并选择 `PRESET`（默认 `quick`）。流水线只在评测阶段注入密钥，归档 JSON、诊断摘要、HTML 和 PDF。任一模型没有可用能力总分或 PDF 缺失时，流水线会失败并保留已生成的报告。
+
 ### 1. CLI 命令行使用 — HTTP API 模式
 
 推荐通过环境变量传入 `MODEL_CHECK_BASE_URL` 和 `MODEL_CHECK_API_KEY`（参考 [`.env.example`](./.env.example)），避免密钥留在 Shell 历史记录中：
@@ -225,11 +271,16 @@ npm run install-skill   # 安装全局 Skill 并绑定当前本地仓库
 export MODEL_CHECK_BASE_URL="https://api.example.com"
 export MODEL_CHECK_API_KEY="your-api-key"
 
-# 1) 发现并检查可用模型列表
+# 1) 仅查询模型目录，不发送生成请求
 model-check models
+model-check models --ids-only  # 每行一个完整的模型 ID
+
+# 并发实测各模型的协议，可能计费。加 --json 可获取每次检查的状态和原因
+model-check models --protocols
+model-check models --protocols --model-concurrency 4 --json > model-protocols.json
 
 # 2) 运行全面模型质量检测（自动同步生成交互式 HTML + 同名 A4 排版 PDF 到 ./output/reports/）
-# 预设可选：quick (别名 fast, 6 组快题 ~40s) | standard (Golden-12 默认 ~1.5–3.5m) | deep (Balanced-14 + Dynamic v4 完整 7 维)
+# 预设可选：quick (别名 fast, 6 组快题 3 轮) | standard (Golden-12 默认 4 轮) | deep (Balanced-14 + Dynamic v4 完整 7 维)
 # 报告语言默认跟随本机系统语言（中文系统出中文，非中文系统出英文），可用 --lang zh|en 覆盖
 model-check check \
   -m claude-sonnet-4-6 \
@@ -239,11 +290,12 @@ model-check check \
 # 极速冒烟（--preset fast 等价于 --preset quick）
 model-check check \
   --model all \
+  --model-concurrency 2 \
   --preset fast \
   --out-html all-models-audit.html \
   --out-json all-models-audit.json
 
-# 深度取证（Balanced-14 + Dynamic v4 完整 7 维，默认 2 轮独立 Session）
+# 深度取证（Balanced-14 + Dynamic v4 完整 7 维，默认 5 轮）
 model-check check -m claude-opus-5-5 --preset deep --out-html
 
 # 如需跳过 PDF 或单独指定 PDF 路径/语言
@@ -259,6 +311,14 @@ model-check stability \
 # 4) 查看本地 SQLite 历史记录（位于 ./output/history.sqlite）
 model-check history
 ```
+
+`models` 只返回当前密钥在模型目录中能看到的模型。若网关没有开放目录，命令会报告原因并停止。加上 `--protocols` 后，每个去重的模型会收到 4 个简短的文本请求，分别验证 OpenAI Chat（`openai`）、OpenAI Responses（`responses`）、Anthropic Messages（`anthropic`）和 Gemini Native（`gemini`）。每次请求的输出上限为 32 个 token。遇到特定的参数、鉴权或路径兼容问题时，会尝试备用请求。两种查询均可使用 `-b <base-url> -k <api-key>`，都不会启动完整审计。
+
+`--json` 输出的 `models[].inferredProtocols` 仅为模型名推测。实测模式额外返回 `supportedProtocols` 和 `protocolChecks`。前者只列出成功返回有效文本的协议，后者记录各协议的状态、端点、HTTP 状态码、耗时和错误。限流、超时、响应格式异常等情况标为 `unknown`（未确认）。空的 `supportedProtocols` 表示本次没有验证成功的协议。
+
+**多模型并发**可以用 `--model-concurrency` 设为 1–8。协议查询默认同时探测 3 个模型，每个模型依次检查 4 种协议。`check` 和 `stability` 默认同时检测 2 个模型，空出位置就开始下一个，报告仍按选定顺序排列。要独立比较各模型的延迟或限流表现，建议设为 1。
+
+单个模型内部的并发设置独立生效。比如 `stability --model-concurrency 2 --concurrency 3` 在两个模型的压测波次重叠时可同时发出 6 个请求。完整检测用 `--stability-concurrency` 控制每个模型每波的请求数。
 
 ### 2. CLI 命令行使用 — 本地 Harness 模式（Claude Code / AGY / Codex）
 
@@ -298,6 +358,16 @@ npm run dev
 
 打开浏览器访问 `http://127.0.0.1:4789` 即可在可视化检测工作台中自由切换 HTTP API / 本地 Harness 模式，查看实时进度并导出 JSON / Markdown / 独立 HTML / A4 PDF 报告。
 
+在 HTTP API 模式填写 Base URL 和 API Key 后，点击「获取模型列表」或「获取模型 + 协议」。可按协议筛选、展开查看详情，并导出当前筛选结果的 JSON。协议探测过程中可以停止查询。
+
+也可直接向本地服务的 `POST /api/discover` 发送 JSON。仅查目录时省略 `probeProtocols`，需要实测时将它设为布尔值 `true`。返回结构与 CLI 的 `--json` 一致。
+
+```json
+{ "baseUrl": "https://api.example.com/v1", "apiKey": "your-api-key", "probeProtocols": true, "modelConcurrency": 3 }
+```
+
+Web 页面可分别设置“探测并发”和“检测并发”。`POST /api/discover` 和 `POST /api/audits` 都接受整数 `modelConcurrency`（1–8），仅查模型目录时不会发起协议测试。
+
 ---
 
 ## 运行产出物目录与 Git 忽略规范
@@ -321,7 +391,7 @@ output/                          # 已加入 .gitignore（可通过 MODEL_CHECK_
 
 ## 安全与隐私保障
 
-- **密钥仅在内存中流转**：API Key 绝不以明文写入本地磁盘、SQLite 历史库或任何导出的报告。
+- 远程答题密钥通过子进程环境传入。请使用受信任的执行节点，限制对容器配置、进程环境和报告的访问。
 - **全链路自动脱敏**：所有鉴权与敏感头（`Authorization`、`x-api-key`、`x-goog-api-key`、`api-key`、`Cookie`、`Set-Cookie`、`Proxy-Authorization`）均完整脱敏为 `[REDACTED]`（仅保留如 `Bearer [REDACTED]` 的方案前缀，不暴露任何密钥首尾片段）；URL 中的敏感查询参数（`key`、`api_key`、`token` 等）以及上游报错、响应头、正文预览中偶发回显的密钥内容也会被自动替换。
 - **Base URL 清洗**：拒绝包含内嵌账号密码的 URL，并在写入报告前剥离查询参数。
 - **仓库安全规则**：`.env`、`.env.*`（保留 `.env.example`）、`output/`、`reports/`、`.model-check/` 与 `*.sqlite*` 均已配置在 [`.gitignore`](./.gitignore) 中。
@@ -347,7 +417,7 @@ output/                          # 已加入 .gitignore（可通过 MODEL_CHECK_
 │       ├── pdf-reporter.ts      # Headless Chrome A4 PDF 生成器
 │       ├── reporters.ts         # 终端 ANSI 与 Markdown 报告格式化器
 │       ├── harness/             # 本地 Claude Code / AGY / Codex 调用器与启动即失败预检
-│       ├── fingerprint/         # Dubias 84 模型、ModelTrace v6 开集与贝叶斯分词器引擎
+│       ├── fingerprint/         # Dubias 89 模型、ModelTrace v6 开集与贝叶斯分词器引擎
 │       ├── intelligence/        # 权威基准分级与 Dynamic v4 7 维防降智引擎（含 Node VM 沙箱验算）
 │       ├── protocol/            # OpenAI Chat/Responses、Anthropic、Gemini 与供应商画像
 │       ├── performance/         # 流式 TTFT / TPOT / ITL / TPS 基准压测

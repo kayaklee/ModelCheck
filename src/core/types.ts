@@ -11,6 +11,7 @@ export type ProtocolSurface =
   | 'harness';
 
 export type ApiFormat = 'openai' | 'responses' | 'anthropic' | 'gemini' | 'harness';
+export type HttpApiFormat = Exclude<ApiFormat, 'harness'>;
 
 export type ProbeStatus =
   | 'pass'
@@ -82,7 +83,7 @@ export interface AuditConfig {
   models?: string[];
   /** Explicit preferred protocol for fingerprinting/benchmark/intelligence; 'auto' detects best working protocol per model. */
   preferredProtocol?: 'auto' | ApiFormat;
-  /** Optional reasoning effort to pass during fingerprinting/benchmark (e.g. 'low', 'medium', 'high'). */
+  /** Optional fingerprint effort. Capability tasks always use medium. */
   reasoningEffort?: string;
   /** Preset controls probe breadth and sample count. */
   preset?: AuditPreset;
@@ -110,7 +111,11 @@ export interface AuditConfig {
   protocolSurfaces?: ProtocolSurface[];
   /** Number of streaming latency samples per model for performance benchmark (default: 3 quick, 5 standard, 8 deep). */
   benchmarkSamples?: number;
-  /** Number of independent sessions (rounds) for anti-degradation probability estimation (default: 1 quick, 1 standard, 2 deep). */
+  /** Override the preset's 3/4/5 independent three-sample fingerprint rounds. */
+  fingerprintRounds?: number;
+  /** Repeat the same tasks unless variant sampling was explicitly requested. */
+  questionMode?: 'repeat' | 'variant';
+  /** Override the preset's 3/4/5 capability rounds. */
   antiDegradationRounds?: number;
   /** API stability & concurrency stress test options. */
   stability?: {
@@ -128,9 +133,11 @@ export interface AuditConfig {
     /** Context sizes in tokens to probe on the long-context needle ladder (e.g. [16000, 48000]). */
     contextTiers?: number[];
   };
-  /** Request timeout in ms (default 90000; long fingerprint/reasoning calls scale up). */
+  /** Optional time to first output in ms. Defaults vary by task. */
   timeoutMs?: number;
-  /** Max concurrent requests against the same baseUrl (default 2 to avoid rate-limit distortion). */
+  /** Max simultaneous model audits. Each model has its own probe and burst settings. */
+  modelConcurrency?: number;
+  /** @deprecated Use modelConcurrency for the model limit, or stability.concurrency for bursts. */
   concurrency?: number;
   /** Include prompt cache seed+hit tests (uses ~2k input tokens per protocol). */
   includeCacheProbes?: boolean;
@@ -142,6 +149,16 @@ export interface AuditConfig {
   extraHeaders?: Record<string, string>;
 }
 
+export interface ModelProtocolCheck {
+  protocol: HttpApiFormat;
+  status: 'supported' | 'unsupported' | 'unknown';
+  endpointUrl: string;
+  authMode: 'bearer' | 'x-api-key' | 'x-goog-api-key';
+  httpStatus: number;
+  latencyMs: number;
+  error?: string;
+}
+
 export interface DiscoveredModel {
   id: string;
   displayName?: string;
@@ -149,7 +166,11 @@ export interface DiscoveredModel {
   created?: number;
   type?: string;
   family: string;
+  /** Model-name hints only. These do not establish gateway support. */
   inferredProtocols: ApiFormat[];
+  /** Only present after opt-in HTTP probes. An empty list means none were confirmed. */
+  supportedProtocols?: HttpApiFormat[];
+  protocolChecks?: ModelProtocolCheck[];
   supportedEfforts: string[];
   effortSource: 'api' | 'fallback' | 'none';
   inFingerprintBank: boolean;
@@ -458,7 +479,36 @@ export interface DistributionStats {
   values: number[];
 }
 
+export interface GenerationAttempt {
+  maxTokens?: number;
+  stream: boolean;
+  httpStatus: number;
+  latencyMs: number;
+  finishReason?: string;
+  incompleteReason?: string;
+  error?: string;
+  usage: NormalizedUsage;
+  outcome: 'completed' | 'truncated' | 'timeout' | 'unavailable' | 'service_error' | 'aborted' | 'incomplete' | 'refusal';
+}
+
+export interface FingerprintRound {
+  round: number;
+  acceptedCount: number;
+  dubias?: DubiasAnalysisSummary;
+  modelTraceOpenSet?: ModelTraceOpenSetSummary;
+}
+
+export interface FingerprintSummary {
+  plannedRounds: number;
+  rounds: FingerprintRound[];
+  dubiasVotes: number;
+  modelTraceVotes: number;
+}
+
 export interface FingerprintSampleRecord {
+  round?: number;
+  sampleIndex?: number;
+  attempts?: GenerationAttempt[];
   index: number;
   challengeId: string;
   expectedCount: number;
@@ -525,6 +575,7 @@ export interface ModelTraceOpenSetSummary {
   rejectReasonZh: string | null;
   rivalDominanceRatio: number | null;
   unknownDominanceRatio: number | null;
+  decisionChecks?: { minimumProbability: boolean; rivalDominance: boolean; unknownDominance: boolean };
   topCandidates: {
     model: string;
     displayName: string;
@@ -611,7 +662,7 @@ export interface AntiDegradationBenchmarkComparison {
   closestAnchors: AntiDegradationReferenceAnchor[];
   /** Human-readable localized positioning summary comparing overallScore against calibrated models. */
   positionSummary: string;
-  /** Full descending empirical reference ladder for visual ruler/comparison rendering. */
+  /** Full ascending empirical reference ladder for visual ruler/comparison rendering. */
   anchors: AntiDegradationReferenceAnchor[];
 }
 
@@ -637,8 +688,10 @@ export interface AntiDegradationTaskResult {
   sessionId?: string;
   /** Parameterized variant identifier used in this session (e.g. 'v1', 'v2'). */
   variantId?: string;
+  outcome?: GenerationAttempt['outcome'] | 'format_error';
+  attempts?: GenerationAttempt[];
   passed: boolean;
-  score: number; // 0..100
+  score: number | null; // 0..100
   latencyMs: number;
   ttftMs?: number;
   reasoningObserved: boolean;
@@ -653,7 +706,7 @@ export interface AntiDegradationTaskResult {
 export interface AntiDegradationSessionRecord {
   sessionIndex: number;
   sessionId: string;
-  score: number; // 0..100 mean across tasks in this session
+  score: number | null; // 0..100 mean across tasks in this session
   passedCount: number;
   totalCount: number;
   degraded: boolean;
@@ -669,19 +722,25 @@ export interface AntiDegradationTaskAggregate {
   name: string;
   category: AntiDegradationTaskResult['category'];
   runs: number;
+  validRuns: number;
+  roundScores: (number | null)[];
+  /** Individual batch questions, aligned by stable question ID in repeat mode. */
+  questions?: { id: string; roundScores: (number | null)[] }[];
   passedRuns: number;
   failedRuns: number;
-  passRatePct: number;
-  degradationRatePct: number;
-  meanScore: number;
-  minScore: number;
-  maxScore: number;
+  passRatePct: number | null;
+  degradationRatePct: number | null;
+  meanScore: number | null;
+  minScore: number | null;
+  maxScore: number | null;
   reasoningRatePct: number;
 }
 
 export interface AntiDegradationSummary {
   status: ProbeStatus;
   protocolUsed: ApiFormat;
+  /** Omitted in reports created before official CLI execution was recorded. */
+  execution?: { mode: 'local' | 'remote'; harness?: HarnessName; effort: 'medium'; error?: string };
   /** Preset tier that generated this benchmark battery ('quick' | 'standard' | 'deep'). */
   presetUsed?: AuditPreset;
   /** Human-readable name of the benchmark battery (e.g. 'Golden-12', 'Fast-6', 'Balanced-14 + Dynamic v4 7-Dim'). */
@@ -692,25 +751,31 @@ export interface AntiDegradationSummary {
   benchmarkComparison?: AntiDegradationBenchmarkComparison;
   /** Weighted per-pillar breakdown across MECE benchmark pillars. */
   pillarScores?: AntiDegradationPillarScore[];
-  overallScore: number;
+  overallScore: number | null;
   passedCount: number;
   totalCount: number;
   /** Number of independent isolated sessions executed. */
   sessionCount: number;
+  questionMode?: 'repeat' | 'variant';
+  plannedRounds?: number;
+  plannedCount?: number;
+  validCount?: number;
+  coveragePct?: number;
+  completeSessionCount?: number;
   /** Number of sessions classified as degraded. */
   degradedSessionCount: number;
-  /** Estimated session-level probability of experiencing degradation (0..100%). */
-  degradationProbabilityPct: number;
+  /** Observed percentage below threshold, only for two or more complete rounds. */
+  degradationProbabilityPct: number | null;
   /** Wilson 95% confidence interval [lowPct, highPct] for session degradation probability. */
   sessionDegradationCi95: [number, number];
   /** Task-level failure/degradation rate across all session*task evaluations (0..100%). */
-  taskDegradationRatePct: number;
+  taskDegradationRatePct: number | null;
   /** Wilson 95% confidence interval [lowPct, highPct] for task-level degradation rate. */
   taskDegradationCi95: [number, number];
   /** Minimum, maximum, and standard deviation of per-session scores. */
-  minSessionScore: number;
-  maxSessionScore: number;
-  sessionScoreStddev: number;
+  minSessionScore: number | null;
+  maxSessionScore: number | null;
+  sessionScoreStddev: number | null;
   /** True when some sessions pass cleanly while others drop significantly (mixed-pool / probabilistic downgrade). */
   intermittentDegradationDetected: boolean;
   /** Distinct echoed model IDs observed across sessions (detects cross-session routing switches). */
@@ -789,6 +854,7 @@ export interface AuthenticityReport {
   warnings: string[];
   protocolUsed?: ApiFormat;
   fingerprintSamples: FingerprintSampleRecord[];
+  fingerprintSummary?: FingerprintSummary;
   dubias?: DubiasAnalysisSummary;
   modelTraceOpenSet?: ModelTraceOpenSetSummary;
   tokenizer?: TokenizerProbeSummary;
@@ -1008,8 +1074,9 @@ export interface DiagnosticAnalysis {
   analyzerModel: string;
   locale: ReportLocale;
   generatedAt: string;
-  /** 2-4 sentence executive diagnostic overview across the whole audit report. */
+  /** A short verdict followed by optional, separately rendered bullet points. */
   executiveSummary: string;
+  summaryPoints?: string[];
   /** Overall risk posture derived from all findings. */
   overallRisk: 'low' | 'medium' | 'high' | 'critical';
   /** Structured root-cause analysis covering all detected problems/warnings, grouped cleanly. */
@@ -1022,6 +1089,7 @@ export interface DiagnosticAnalysis {
   fallbackReason?: string;
   /** Optional token usage of the diagnostic LLM call itself (kept separate from audited metrics). */
   analysisUsage?: NormalizedUsage;
+  analysisAttempts?: GenerationAttempt[];
 }
 
 export interface AuditReport {
@@ -1037,6 +1105,8 @@ export interface AuditReport {
   baseUrl: string;
   preset: AuditPreset;
   status: 'running' | 'completed' | 'failed' | 'cancelled';
+  /** Effective model limit for this run, capped by the number of targets. */
+  modelConcurrency?: number;
   error?: string;
   discovery?: ModelDiscoveryResult;
   auxiliaryProbes: ProtocolProbeResult[];

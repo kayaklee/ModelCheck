@@ -1,3 +1,5 @@
+import { benchmarkEffort, prepareBenchmarkProcess, type BenchmarkTarget } from './benchmark.js';
+import { progressTimeout } from '../progress-timeout.js';
 import { spawn, execFile } from 'node:child_process';
 import { accessSync, constants, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -12,7 +14,7 @@ import type {
   RequestEvidence,
   TimingMetrics,
 } from '../types.js';
-import { estimateTokens, type InstrumentedResponse } from '../http-client.js';
+import { estimateTokens, redactSecrets, type InstrumentedResponse } from '../http-client.js';
 import { inferModelFamily } from '../model-discovery.js';
 import { pickText, type ReportLocale } from '../locale.js';
 import { computeDistribution, emptyUsage, round2 } from '../stats.js';
@@ -59,8 +61,8 @@ function isExecutable(filePath: string): boolean {
 
 export function resolveHarnessBinary(harness: HarnessName): string | null {
   const envOverride = process.env[HARNESS_ENV_BIN[harness]]?.trim();
-  if (envOverride && existsSync(envOverride)) {
-    return envOverride;
+  if (envOverride) {
+    return isExecutable(envOverride) ? path.resolve(envOverride) : null;
   }
 
   const binName = process.platform === 'win32' ? `${harness}.exe` : harness;
@@ -82,7 +84,7 @@ export function resolveHarnessBinary(harness: HarnessName): string | null {
     seen.add(dir);
     const candidate = path.join(dir, binName);
     if (existsSync(candidate) && (process.platform === 'win32' || isExecutable(candidate))) {
-      return candidate;
+      return path.resolve(candidate);
     }
   }
   return null;
@@ -491,6 +493,7 @@ export async function discoverHarnessModels(
 }
 
 export interface HarnessPromptOptions {
+  benchmark?: BenchmarkTarget;
   harness: HarnessName;
   binaryPath?: string;
   model?: string;
@@ -498,6 +501,7 @@ export interface HarnessPromptOptions {
   effort?: string;
   jsonSchema?: Record<string, unknown>;
   timeoutMs?: number;
+  idleTimeoutMs?: number;
   signal?: AbortSignal;
   onTextDelta?: (accumulatedText: string, delta: string) => boolean | void;
   usageGraceMs?: number;
@@ -520,7 +524,7 @@ function asInt(v: unknown): number | undefined {
  * and streams its NDJSON output into a full `InstrumentedResponse` with TTFT/TPOT/usage/provenance telemetry.
  */
 export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<InstrumentedResponse> {
-  const binaryPath = opts.binaryPath ?? resolveHarnessBinary(opts.harness);
+  const binaryPath = opts.binaryPath ? path.resolve(opts.binaryPath) : resolveHarnessBinary(opts.harness);
   const startedEpoch = Date.now();
   const t0 = performance.now();
   const promptEstimate = estimateTokens(opts.prompt);
@@ -534,6 +538,14 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
   let stdinPayload: string | undefined;
   const explicitModel = opts.model && opts.model !== 'default' ? opts.model : undefined;
 
+  const effort = opts.benchmark ? benchmarkEffort : opts.effort;
+  const remote = opts.benchmark?.mode === 'remote' ? opts.benchmark : undefined;
+  const secrets = remote ? [remote.apiKey, ...Object.values(remote.extraHeaders ?? {})].filter(Boolean) : [];
+  const scrub = (s: string) => redactSecrets(s, secrets);
+  if (remote && (!explicitModel || /^-|[\r\n\0]/.test(explicitModel))) {
+    return buildErrorResponse(opts.harness, startedEpoch, t0, promptEstimate, 'Expected an explicit remote model ID', 'http_4xx');
+  }
+
   if (opts.harness === 'claude') {
     args.push(
       '-p',
@@ -546,18 +558,25 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
       '',
     );
     if (explicitModel) args.push('--model', explicitModel);
-    if (opts.effort && opts.effort !== 'default' && opts.effort !== 'none') {
-      args.push('--effort', opts.effort);
+    if (effort && effort !== 'default' && effort !== 'none') {
+      args.push('--effort', effort);
     }
     if (opts.jsonSchema) {
       args.push('--json-schema', JSON.stringify(opts.jsonSchema));
     }
     stdinPayload = opts.prompt;
   } else if (opts.harness === 'agy') {
-    args.push('-p', opts.prompt, '--output-format', 'stream-json', '--disable-slash-commands');
+    // A long-context task can exceed Linux's single-argument limit.
+    if (opts.benchmark) {
+      args.push('--input-format', 'stream-json');
+      stdinPayload = JSON.stringify({ event: 'user', message: { content: opts.prompt } }) + '\n';
+    } else {
+      args.push('-p', opts.prompt);
+    }
+    args.push('--output-format', 'stream-json', '--disable-slash-commands');
     if (explicitModel) args.push('--model', explicitModel);
-    if (opts.effort && opts.effort !== 'default' && opts.effort !== 'none') {
-      args.push('--effort', opts.effort);
+    if (effort && effort !== 'default' && effort !== 'none') {
+      args.push('--effort', effort);
     }
     if (opts.jsonSchema) {
       args.push('--json-schema', JSON.stringify(opts.jsonSchema));
@@ -572,7 +591,7 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
       writeFileSync(schemaFile, JSON.stringify(opts.jsonSchema), 'utf8');
       args.push('--output-schema', schemaFile);
     }
-    args.push('-');
+    if (effort && effort !== 'default') args.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort));
     stdinPayload = opts.prompt;
   }
 
@@ -587,6 +606,8 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
 
   let text = '';
   let reasoningText = '';
+  // A native agent can emit progress messages before returning its final answer.
+  let finalAnswer: string | undefined;
   let finishReason: string | undefined;
   let streamCompleted = false;
   let claudeReportedTtftMs: number | undefined;
@@ -602,12 +623,14 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
   let error: string | undefined;
   let errorCategory: InstrumentedResponse['errorCategory'];
   let timedOut = false;
+  let deadline: ReturnType<typeof progressTimeout>;
   let aborted = false;
   let earlyStopped = false;
   let stderrText = '';
 
   const recordVisibleDelta = (delta: string) => {
     if (!delta) return;
+    deadline.progress();
     const now = performance.now();
     if (ttfbMs === 0) ttfbMs = now - t0;
     if (firstVisibleAt === undefined) {
@@ -623,36 +646,53 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
 
   const recordReasoningDelta = (delta: string) => {
     if (!delta) return;
+    deadline.progress();
     const now = performance.now();
     if (ttfbMs === 0) ttfbMs = now - t0;
     if (firstReasoningAt === undefined) firstReasoningAt = now;
     reasoningText += delta;
   };
 
-  const mergeUsage = (u: Record<string, unknown>) => {
+  const mergeUsage = (u: Record<string, unknown>, initial = false) => {
+    const details = asObj(u.output_tokens_details);
+    deadline.observeTokens(
+      asInt(u.output_tokens),
+      asInt(details.thinking_tokens) ?? asInt(u.thinking_tokens) ?? asInt(u.reasoning_output_tokens),
+      initial,
+    );
     for (const [k, v] of Object.entries(u)) {
       if (v !== null && v !== undefined) rawUsage[k] = v;
     }
   };
 
   const timeoutMs = opts.timeoutMs ?? 120_000;
+  let taskProcess: ReturnType<typeof prepareBenchmarkProcess> | undefined;
 
   try {
+    if (opts.benchmark) {
+      taskProcess = prepareBenchmarkProcess(opts.harness, opts.benchmark, timeoutMs);
+      args.push(...taskProcess.extraArgs);
+    }
+    if (opts.harness === 'codex') args.push('-');
     await new Promise<void>((resolve) => {
+      const group = !!taskProcess && process.platform !== 'win32';
       const child = spawn(binaryPath, args, {
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: process.env,
+        cwd: taskProcess?.cwd,
+        env: taskProcess?.env ?? process.env,
+        detached: group,
       });
 
       let graceTimer: ReturnType<typeof setTimeout> | undefined;
       let killTimer: ReturnType<typeof setTimeout> | undefined;
 
       const terminateChild = () => {
+        const kill = (signal: NodeJS.Signals) => group && child.pid ? process.kill(-child.pid, signal) : child.kill(signal);
         try {
-          child.kill('SIGTERM');
+          kill('SIGTERM');
           killTimer = setTimeout(() => {
             try {
-              child.kill('SIGKILL');
+              kill('SIGKILL');
             } catch {
               // already exited
             }
@@ -674,13 +714,10 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
         }
       }
 
-      const timeoutTimer =
-        timeoutMs > 0
-          ? setTimeout(() => {
-              timedOut = true;
-              terminateChild();
-            }, timeoutMs)
-          : undefined;
+      deadline = progressTimeout(timeoutMs, opts.idleTimeoutMs, () => {
+        timedOut = true;
+        terminateChild();
+      });
 
       const triggerEarlyStop = () => {
         if (earlyStopped) return;
@@ -689,6 +726,8 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
         graceTimer = setTimeout(() => terminateChild(), opts.usageGraceMs ?? 1500);
       };
 
+      const codexSnapshots = new Map<string, string>();
+      let pendingReconnect: string | undefined;
       let lineBuf = '';
       const handleLine = (line: string) => {
         const trimmed = line.trim();
@@ -696,7 +735,9 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
         if (ttfbMs === 0) ttfbMs = performance.now() - t0;
         let obj: Record<string, unknown>;
         try {
-          const parsed = JSON.parse(trimmed);
+          const parsed = JSON.parse(trimmed, remote
+            ? (_, value) => typeof value === 'string' ? scrub(value) : value
+            : undefined);
           if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return;
           obj = parsed as Record<string, unknown>;
         } catch {
@@ -720,7 +761,8 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
               const msg = asObj(ev.message);
               if (asStr(msg.model)) provenance.reportedModel = asStr(msg.model);
               if (asStr(msg.id)) provenance.responseId = asStr(msg.id);
-              if (msg.usage) mergeUsage(asObj(msg.usage));
+              // message_start can report a placeholder output token before generation.
+              if (msg.usage) mergeUsage(asObj(msg.usage), true);
             } else if (evType === 'content_block_delta') {
               const delta = asObj(ev.delta);
               if (delta.type === 'text_delta') {
@@ -731,6 +773,8 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
                 }
               } else if (delta.type === 'thinking_delta') {
                 recordReasoningDelta(asStr(delta.thinking));
+              } else if (delta.type === 'input_json_delta' && asStr(delta.partial_json)) {
+                deadline.progress();
               }
             } else if (evType === 'message_delta') {
               const delta = asObj(ev.delta);
@@ -748,8 +792,9 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
               errorCategory = /429|rate.?limit/i.test(error) ? 'http_429' : 'http_4xx';
             } else {
               streamCompleted = true;
-              if (!text && asStr(obj.result)) {
-                recordVisibleDelta(asStr(obj.result));
+              if (asStr(obj.result)) {
+                finalAnswer = asStr(obj.result);
+                if (!text) recordVisibleDelta(finalAnswer);
               }
             }
             if (asStr(obj.stop_reason)) finishReason = asStr(obj.stop_reason);
@@ -796,7 +841,10 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
             } else {
               streamCompleted = true;
               finishReason = 'stop';
-              if (!text && asStr(r.response)) recordVisibleDelta(asStr(r.response));
+              if (asStr(r.response)) {
+                finalAnswer = asStr(r.response);
+                if (!text) recordVisibleDelta(finalAnswer);
+              }
             }
             if (r.usage) mergeUsage(asObj(r.usage));
           }
@@ -809,32 +857,47 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
           } else if (t === 'item.delta' || t === 'item.updated' || t === 'item.completed') {
             const item = asObj(obj.item);
             const itype = asStr(item.type);
-            const deltaStr = asStr(obj.delta) || asStr(item.text);
-            if (itype === 'agent_message' && deltaStr) {
-              if (t === 'item.completed' && text && deltaStr.startsWith(text)) {
-                const rem = deltaStr.slice(text.length);
-                if (rem) recordVisibleDelta(rem);
-              } else if (t !== 'item.completed' || !text) {
-                recordVisibleDelta(deltaStr);
-              }
-              if (!earlyStopped && opts.onTextDelta?.(text, deltaStr) === true) triggerEarlyStop();
-            } else if (itype === 'reasoning' && deltaStr) {
-              recordReasoningDelta(deltaStr);
+            // Codex can send cumulative item.updated snapshots and repeat the final text.
+            const id = asStr(item.id) || itype;
+            const previous = codexSnapshots.get(id) ?? '';
+            let delta = asStr(obj.delta) || asStr(item.text);
+            if (t === 'item.delta' || asStr(obj.delta)) {
+              codexSnapshots.set(id, previous + delta);
+            } else if (delta) {
+              codexSnapshots.set(id, delta);
+              if (delta.startsWith(previous)) delta = delta.slice(previous.length);
+            }
+            if (itype === 'agent_message' && t === 'item.completed') {
+              finalAnswer = item.phase === 'commentary' ? '' : codexSnapshots.get(id);
+            }
+            if (itype === 'agent_message' && delta) {
+              recordVisibleDelta(delta);
+              if (!earlyStopped && opts.onTextDelta?.(text, delta) === true) triggerEarlyStop();
+            } else if (itype === 'reasoning' && delta) {
+              recordReasoningDelta(delta);
             }
           } else if (t === 'turn.completed') {
+            pendingReconnect = undefined;
             streamCompleted = true;
             finishReason = 'stop';
             if (obj.usage) mergeUsage(asObj(obj.usage));
           } else if (t === 'turn.failed' || t === 'error') {
             const eObj = asObj(obj.error);
-            error = asStr(eObj.message) || asStr(obj.message) || 'Codex execution failed';
-            errorCategory = /429|rate.?limit/i.test(error) ? 'http_429' : 'http_4xx';
+            const message = asStr(eObj.message) || asStr(obj.message) || 'Codex execution failed';
+            // The CLI emits retry notices as errors. Only a later turn.completed confirms recovery.
+            if (t === 'error' && /^Reconnecting(?:\.{3}|…)\s*\d+\/\d+\b/i.test(message)) {
+              pendingReconnect = message;
+            } else {
+              error = message;
+              errorCategory = /429|rate.?limit/i.test(error) ? 'http_429' : 'http_4xx';
+            }
           }
         }
       };
 
-      child.stdout?.on('data', (chunk: Buffer) => {
-        lineBuf += chunk.toString('utf8');
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (chunk: string) => {
+        lineBuf += chunk;
         let idx: number;
         while ((idx = lineBuf.indexOf('\n')) >= 0) {
           const line = lineBuf.slice(0, idx);
@@ -853,7 +916,7 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
       });
 
       child.on('close', (code) => {
-        if (timeoutTimer) clearTimeout(timeoutTimer);
+        deadline.stop();
         if (graceTimer) clearTimeout(graceTimer);
         if (killTimer) clearTimeout(killTimer);
         if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
@@ -864,10 +927,13 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
           error = 'Request aborted';
           errorCategory = 'aborted';
         } else if (timedOut) {
-          error = `Harness timed out after ${Math.round(timeoutMs / 1000)}s`;
+          error = 'Harness ' + deadline.describe();
           errorCategory = 'timeout';
+        } else if (pendingReconnect && !error) {
+          error = pendingReconnect;
+          errorCategory = 'network';
         } else if (!earlyStopped && code !== 0 && !error) {
-          const cleanErr = stripAnsiAndSpinners(stderrText).trim().slice(0, 320);
+          const cleanErr = scrub(stripAnsiAndSpinners(stderrText)).trim().slice(0, 320);
           error = `Harness exited with code ${code}${cleanErr ? `: ${cleanErr}` : ''}`;
           errorCategory = /429|rate.?limit|quota/i.test(error)
             ? 'http_429'
@@ -878,12 +944,22 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
         resolve();
       });
 
+      // A CLI can reject flags or auth before reading a large piped prompt.
+      child.stdin?.on('error', (err) => {
+        error ??= 'Harness input error: ' + err.message;
+        errorCategory ??= 'network';
+      });
       if (stdinPayload !== undefined) {
         child.stdin?.write(stdinPayload);
       }
       child.stdin?.end();
     });
+  } catch (err) {
+    if (!opts.benchmark) throw err;
+    return buildErrorResponse(opts.harness, startedEpoch, t0, promptEstimate,
+      scrub(err instanceof Error ? err.message : 'Benchmark CLI failed to start'), 'network');
   } finally {
+    taskProcess?.cleanup();
     if (tmpSchemaDir) {
       try {
         rmSync(tmpSchemaDir, { recursive: true, force: true });
@@ -893,6 +969,12 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
     }
   }
 
+  if (opts.benchmark && streamCompleted && finalAnswer !== undefined) text = finalAnswer;
+  if (remote) {
+    text = scrub(text);
+    reasoningText = scrub(reasoningText);
+    if (error) error = scrub(error);
+  }
   const totalMs = round2(performance.now() - t0);
   const outputEstimate = estimateTokens(text);
   const usage = normalizeHarnessUsage(rawUsage, opts.harness, promptEstimate, outputEstimate);
@@ -960,6 +1042,10 @@ export async function executeHarnessPrompt(opts: HarnessPromptOptions): Promise<
     proxyBufferingDetected: false,
   };
 
+  if (opts.benchmark && !streamCompleted && !error) {
+    error = 'Benchmark CLI closed before its completion event';
+    errorCategory = 'stream_error';
+  }
   const ok = !error && (streamCompleted || text.trim().length > 0);
   const httpStatus = ok ? 200 : errorCategory === 'http_429' ? 429 : errorCategory === 'timeout' ? 408 : 500;
 

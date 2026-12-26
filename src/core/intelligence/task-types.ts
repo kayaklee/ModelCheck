@@ -19,10 +19,12 @@ export interface BenchmarkTaskSpec {
   weight: number;
   isGuardTask: boolean;
   questionCount: number;
+  /** Stable per-question assertion names in a batch, including rounds with no model answer. */
+  questionIds?: string[];
   variantId: string;
   maxTokens: number;
   recommendedTimeoutMs?: number;
-  enableReasoning?: boolean;
+  idleTimeoutMs?: number;
   prompt: string;
   /** Reference ground truth payload (for deterministic unit self-testing and mock fixtures). */
   groundTruth?: unknown;

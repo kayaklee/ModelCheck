@@ -27,6 +27,8 @@ describe('model name normalization & bank matching', () => {
     const bank = loadDubiasBankMeta();
     const list = bank.models.map((m) => ({ id: m.id, displayName: m.display_name }));
     const pairs: [string, string][] = [
+      ['claude-opus-5-6', 'claude-opus-5.6'],
+      ['claude-sonnet-5-6', 'claude-sonnet-5.6'],
       ['claude-haiku-5-5', 'claude-haiku-5.5'],
       ['claude-fable-5-2', 'claude-fable-5.2'],
       ['claude-sonnet-5-5', 'claude-sonnet-5.5'],
@@ -52,12 +54,13 @@ describe('model name normalization & bank matching', () => {
   });
 });
 
-describe('Dubias 84-model detector & ModelTrace v6 open-set engine', () => {
-  it('loads bundled shared_detector.bin and matches 84-model metadata cleanly', () => {
+describe('Dubias 89-model detector & ModelTrace v6 open-set engine', () => {
+  it('loads bundled shared_detector.bin and matches 89-model metadata cleanly', () => {
     const meta = loadDubiasBankMeta();
     const detector = loadDubiasDetector();
-    expect(meta.models.length).toBe(84);
-    expect(detector.model_ids.length).toBe(84);
+    expect(meta.models.length).toBe(89);
+    expect(detector.model_ids).toEqual(meta.models.map(m => m.id));
+    expect(detector.source_reference_sha256).toBe(meta.reference_sha256);
     expect(detector.bank_built_at).toBe(meta.built_at);
   });
 
@@ -99,7 +102,12 @@ describe('Dubias 84-model detector & ModelTrace v6 open-set engine', () => {
 
     const mt = await analyzeWithModelTraceOpenSet(outputs, 'claude-opus-5');
     expect(mt).toBeDefined();
-    expect(mt!.bankModelCount).toBe(22);
+    expect(mt!.bankModelCount).toBe(23);
+    expect(mt!.decisionChecks).toMatchObject({
+      minimumProbability: expect.any(Boolean), rivalDominance: expect.any(Boolean), unknownDominance: expect.any(Boolean),
+    });
+    const astra = await analyzeWithModelTraceOpenSet(outputs, 'gpt-6.3-astra');
+    expect(astra?.expectedCategory).toBe('gpt-6.3-astra');
     expect(mt!.unknownProbability).toBeGreaterThanOrEqual(0);
     expect(mt!.unknownProbability).toBeLessThanOrEqual(1);
   });

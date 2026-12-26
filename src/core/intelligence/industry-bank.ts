@@ -1,3 +1,4 @@
+import { budgets } from '../evaluation-policy.js';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -271,10 +272,9 @@ export function buildSimpleQABatches(
       weight: weightPerBatch,
       isGuardTask: false,
       questionCount: 10,
+      questionIds: items.map(it => `${it.qid}_${it.itemId}`),
       variantId: `sqa-s${sessionIndex}-b${b + 1}`,
-      maxTokens: 2048,
-      recommendedTimeoutMs: 120_000,
-      enableReasoning: false,
+      ...budgets.simpleQA,
       prompt: `${prefix}Answer ALL 10 short factual questions purely from your parametric memory (NO web search, NO external tools).
 Give ONLY the exact concise factual answer (name, full date, number, or place). If you genuinely do not know, output "UNKNOWN".
 
@@ -376,10 +376,9 @@ export function buildSuperGPQABatches(
       weight: weightPerBatch,
       isGuardTask: true,
       questionCount: 5,
+      questionIds: items.map(it => `${it.qid}_${it.itemId}`),
       variantId: `sgpqa-s${sessionIndex}-b${b + 1}`,
-      maxTokens: 8192,
-      recommendedTimeoutMs: 150_000,
-      enableReasoning: true,
+      ...budgets.reasoning,
       prompt: `${prefix}Solve ALL 5 graduate-level 10-option multiple-choice questions below purely by reasoning (NO tools).
 For each question Q1..Q5, output ONLY the single capital letter "A".."J".
 
@@ -479,10 +478,9 @@ export function buildBbehSemanticBatches(
       weight: weightPerGroup,
       isGuardTask: false,
       questionCount: items.length,
+      questionIds: items.map(it => `${it.qid}_${it.task}`),
       variantId: `bbeh-${key}-s${sessionIndex}`,
-      maxTokens: 8192,
-      recommendedTimeoutMs: 150_000,
-      enableReasoning: true,
+      ...budgets.bbeh,
       prompt: `${prefix}Solve ALL ${items.length} BIG-Bench Extra Hard (BBEH) problems below purely by reasoning (NO tools).
 Follow each question's requested answer format strictly and put ONLY the concise final answer string in Q1..Q${items.length}.
 
@@ -573,9 +571,7 @@ export function buildArcAgi2Task(
     isGuardTask: false,
     questionCount: 1,
     variantId: `arc2-${item.id}-s${sessionIndex}`,
-    maxTokens: 8192,
-    recommendedTimeoutMs: 180_000,
-    enableReasoning: true,
+    ...budgets.spatial,
     prompt: `${prefix}Study the ARC-AGI-2 training Input -> Output grid pairs below. Deduce the EXACT abstract spatial transformation rule purely from the examples (NO code execution tools), then predict the EXACT Output grid for the Test Input.
 
 ${trainBlock}
@@ -676,9 +672,7 @@ export function buildLiveCodeBenchTask(
     isGuardTask: false,
     questionCount: 1,
     variantId: `lcb-${h.id}-s${sessionIndex}`,
-    maxTokens: 8192,
-    recommendedTimeoutMs: 180_000,
-    enableReasoning: true,
+    ...budgets.complex,
     prompt: `${prefix}Solve the following AtCoder Regular Contest problem (${h.id}: "${h.title}", contest date ${h.contestDate}) by writing a completely self-contained pure JavaScript function \`solve(input)\` (NO external imports/require, ES2022 + BigInt allowed).
 
 Input/Output Contract:

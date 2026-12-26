@@ -1,7 +1,17 @@
+import { useEffect, useRef } from 'react';
+import { mountRoundReport, roundReportCss } from '../../../src/core/report-rounds';
 import { AlertTriangle, CheckCircle2, Fingerprint, ShieldCheck, ShieldAlert, Cpu, Brain } from 'lucide-react';
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import type { AuthenticityReport } from '../types';
 import { ProbeStatusBadge, VERDICT_META, VerdictBadge, fmtMs, fmtPct } from './StatusBadges';
+
+function RoundReport({ auth, part }: { auth: AuthenticityReport; part: 'fingerprint' | 'ability' }) {
+  const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (host.current) mountRoundReport(host.current, auth, part);
+  }, [auth, part]);
+  return <div ref={host} />;
+}
 
 export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityReport; claimedModel: string }) {
   if (!auth || auth.overallVerdict === 'not_run') {
@@ -68,13 +78,16 @@ export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityRep
         )}
       </div>
 
-      {/* Layer 1: Dubias 84-Model + ModelTrace v6 Open-Set */}
+      <style>{roundReportCss}</style>
+      {auth.fingerprintSummary && <RoundReport auth={auth} part="fingerprint" />}
+
+      {/* Layer 1: Dubias + ModelTrace v6 Open-Set */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-7 mc-surface rounded-xl p-5 space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Fingerprint className="w-4 h-4 text-blue-400" />
-              <h3 className="text-sm font-semibold">Layer 1 · Dubias 84 模型数字行为指纹</h3>
+              <h3 className="text-sm font-semibold">Layer 1 · Dubias {auth.dubias?.bankModelCount} 模型数字行为指纹</h3>
             </div>
             {auth.dubias && (
               <span className="text-xs font-mono text-slate-400">
@@ -128,12 +141,12 @@ export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityRep
 
               {/* 3 Fingerprint Challenge Samples */}
               <div className="space-y-1.5">
-                <div className="text-xs text-slate-400">长整数采样明细 ({auth.fingerprintSamples.length} 轮)</div>
+                <div className="text-xs text-slate-400">长整数采样明细 ({auth.fingerprintSamples.length} 次)</div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-mono">
                   {auth.fingerprintSamples.map((s) => (
                     <div key={s.index} className="mc-subtle rounded-lg p-2.5 space-y-1">
                       <div className="flex justify-between">
-                        <span>样本 #{s.index}</span>
+                        <span>{s.round ? `第 ${s.round} 轮 · ` : ''}样本 #{s.sampleIndex ?? s.index}</span>
                         <span className={s.accepted ? 'text-emerald-400' : 'text-rose-400'}>
                           {s.parsedCount}/{s.expectedCount} 个数
                         </span>
@@ -148,7 +161,7 @@ export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityRep
               </div>
             </>
           ) : (
-            <div className="text-xs text-slate-500">未运行数字行为指纹。</div>
+            <div className="text-xs text-slate-500">{auth.fingerprintSummary ? '没有过半一致的指纹结果。' : '未运行数字行为指纹。'}</div>
           )}
         </div>
 
@@ -183,7 +196,7 @@ export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityRep
                 )}
               </div>
             ) : (
-              <div className="text-xs text-slate-500">未运行或模型不在 ModelTrace 22 模型参考库。</div>
+              <div className="text-xs text-slate-500">{auth.fingerprintSummary ? '没有过半一致的指纹结果。' : '未运行或模型不在 ModelTrace 参考库。'}</div>
             )}
           </div>
 
@@ -403,131 +416,22 @@ export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityRep
                       ? '强力中杯 Strong'
                       : auth.antiDegradation.capabilityTier === 'lightweight'
                         ? '轻量 Lightweight'
-                        : '疑似降智 / 弱模型'}
+                        : '基础档位'}
                 </span>
               )}
             </div>
             <div className="flex items-center gap-3 text-xs font-mono">
               <span>
-                加权总分: <strong className="text-base">{auth.antiDegradation.overallScore}/100</strong>
+                加权总分: <strong className="text-base">{auth.antiDegradation.overallScore == null ? '数据不足' : `${auth.antiDegradation.overallScore}/100`}</strong>
               </span>
               <span className="text-slate-400">
-                ({auth.antiDegradation.passedCount}/{auth.antiDegradation.totalCount} 通过 · {auth.antiDegradation.sessionCount ?? 1} 轮 Session)
+                ({auth.antiDegradation.passedCount}/{auth.antiDegradation.validCount ?? auth.antiDegradation.totalCount} 通过 · {auth.antiDegradation.sessionCount ?? 1} 轮)
               </span>
               <ProbeStatusBadge status={auth.antiDegradation.status} />
             </div>
           </div>
 
-          {auth.antiDegradation.benchmarkComparison && (() => {
-            const cmp = auth.antiDegradation.benchmarkComparison!;
-            const degScore = auth.antiDegradation.overallScore;
-            const closestNames = new Set(cmp.closestAnchors.map((a) => a.model));
-            const clampedPct = Math.max(4, Math.min(96, degScore));
-            const ranked = [
-              ...cmp.anchors.map((a) => ({ kind: 'ref' as const, model: a.model, score: a.score, isClosest: closestNames.has(a.model) })),
-              { kind: 'current' as const, model: '当前模型', score: degScore, isClosest: false },
-            ].sort((a, b) => b.score - a.score || (a.kind === 'current' ? -1 : 1));
-            return (
-              <div className="mc-subtle rounded-lg p-3.5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-baseline gap-2.5">
-                    <span
-                      className={`font-mono text-3xl font-extrabold leading-none ${
-                        degScore >= 70
-                          ? 'text-emerald-400'
-                          : degScore >= 55
-                            ? 'text-blue-400'
-                            : degScore >= 38
-                              ? 'text-amber-400'
-                              : 'text-rose-400'
-                      }`}
-                    >
-                      {degScore}
-                    </span>
-                    <span className="font-mono text-xs text-slate-400">/ 100</span>
-                    <span className="text-xs text-slate-200 font-medium">{cmp.positionSummary}</span>
-                  </div>
-                </div>
-
-                {/* 0..100 Empirical Calibration Scale */}
-                <div className="relative pt-6 pb-1">
-                  <div
-                    className="absolute top-0 -translate-x-1/2 flex flex-col items-center z-10"
-                    style={{ left: `${clampedPct}%` }}
-                  >
-                    <span className="px-2 py-0.5 rounded-full bg-blue-600 text-white font-mono text-[10px] font-bold whitespace-nowrap">
-                      当前 {degScore}
-                    </span>
-                    <span className="w-0.5 h-3 bg-blue-500" />
-                  </div>
-                  <div className="relative h-2.5 rounded-full overflow-hidden flex bg-slate-800">
-                    <div className="w-[38%] bg-rose-500/35" />
-                    <div className="w-[17%] bg-amber-500/40" />
-                    <div className="w-[15%] bg-blue-500/45" />
-                    <div className="w-[30%] bg-emerald-500/45" />
-                  </div>
-                  {cmp.anchors.map((a) => (
-                    <span
-                      key={a.model}
-                      title={`${a.model}: ${a.score}`}
-                      style={{ left: `${Math.max(2, Math.min(98, a.score))}%` }}
-                      className={`absolute top-[25px] -translate-x-1/2 rounded-full border-2 ${
-                        closestNames.has(a.model)
-                          ? 'w-2.5 h-2.5 bg-blue-400 border-blue-200 z-10'
-                          : 'w-2 h-2 bg-slate-900 border-slate-400'
-                      }`}
-                    />
-                  ))}
-                  <div className="flex justify-between text-[10px] font-mono text-slate-400 mt-1.5">
-                    <span>0–38 弱模/降智</span>
-                    <span>38–55 轻量</span>
-                    <span>55–70 强力中杯</span>
-                    <span>70–100 旗舰</span>
-                  </div>
-                </div>
-
-                {/* Ranked Reference Model Chips */}
-                <div className="space-y-1">
-                  <div className="text-[11px] text-slate-400 font-medium">
-                    经验参考模型分数坐标（619 次禁工具实机标定 · {cmp.presetBasis}）
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {ranked.map((item) => {
-                      if (item.kind === 'current') {
-                        return (
-                          <span
-                            key="__current__"
-                            className="px-2 py-0.5 rounded-md border border-emerald-500/50 bg-emerald-500/15 text-emerald-300 font-mono text-[11px] font-bold"
-                          >
-                            ★ {item.model} · {item.score}
-                          </span>
-                        );
-                      }
-                      const diff = Math.round((degScore - item.score) * 10) / 10;
-                      const diffTxt = `${diff >= 0 ? '+' : ''}${diff}`;
-                      return (
-                        <span
-                          key={item.model}
-                          className={`px-2 py-0.5 rounded-md border font-mono text-[11px] ${
-                            item.isClosest
-                              ? 'border-blue-500/60 bg-blue-500/15 text-blue-200 font-semibold'
-                              : 'border-slate-700/80 bg-slate-900/40 text-slate-300'
-                          }`}
-                        >
-                          {item.model} <strong>{item.score}</strong>
-                          {item.isClosest && (
-                            <span className="ml-1 px-1 py-0 rounded bg-blue-600/40 text-[10px] text-blue-100">
-                              最接近 {diffTxt}
-                            </span>
-                          )}
-                        </span>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
+          <RoundReport auth={auth} part="ability" />
 
           {auth.antiDegradation.pillarScores && auth.antiDegradation.pillarScores.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
@@ -561,63 +465,6 @@ export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityRep
             </div>
           )}
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs font-mono">
-            <div className="mc-subtle rounded-lg p-3">
-              <div className="text-slate-400">Session 降智概率</div>
-              <div
-                className={`text-base font-bold mt-0.5 ${
-                  (auth.antiDegradation.degradationProbabilityPct ?? 0) === 0
-                    ? 'text-emerald-400'
-                    : (auth.antiDegradation.degradationProbabilityPct ?? 0) <= 35
-                      ? 'text-amber-400'
-                      : 'text-rose-400'
-                }`}
-              >
-                {auth.antiDegradation.degradationProbabilityPct ?? 0}%
-              </div>
-              <div className="text-[11px] text-slate-400">
-                {auth.antiDegradation.degradedSessionCount ?? 0}/{auth.antiDegradation.sessionCount ?? 1} 轮异常 · 95% CI{' '}
-                {auth.antiDegradation.sessionDegradationCi95?.[0] ?? 0}–{auth.antiDegradation.sessionDegradationCi95?.[1] ?? 0}%
-              </div>
-            </div>
-            <div className="mc-subtle rounded-lg p-3">
-              <div className="text-slate-400">任务级失效率</div>
-              <div className="text-base font-bold mt-0.5">{auth.antiDegradation.taskDegradationRatePct ?? 0}%</div>
-              <div className="text-[11px] text-slate-400">
-                95% CI {auth.antiDegradation.taskDegradationCi95?.[0] ?? 0}–{auth.antiDegradation.taskDegradationCi95?.[1] ?? 0}%
-              </div>
-            </div>
-            <div className="mc-subtle rounded-lg p-3">
-              <div className="text-slate-400">跨 Session 波动区间</div>
-              <div className="text-base font-bold mt-0.5">
-                {auth.antiDegradation.minSessionScore ?? auth.antiDegradation.overallScore}–
-                {auth.antiDegradation.maxSessionScore ?? auth.antiDegradation.overallScore}
-              </div>
-              <div className="text-[11px] text-slate-400">
-                {auth.antiDegradation.intermittentDegradationDetected ? (
-                  <span className="text-rose-400 font-semibold">🚨 疑似间歇性/混合池降智</span>
-                ) : (
-                  `σ=${auth.antiDegradation.sessionScoreStddev ?? 0} · 跨轮稳定`
-                )}
-              </div>
-            </div>
-            <div className="mc-subtle rounded-lg p-3">
-              <div className="text-slate-400">各独立 Session 得分</div>
-              <div className="flex flex-wrap gap-1 mt-1">
-                {(auth.antiDegradation.sessions ?? []).map((s) => (
-                  <span
-                    key={s.sessionId}
-                    className={`px-1.5 py-0.5 rounded text-[10px] ${
-                      s.degraded ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'
-                    }`}
-                  >
-                    S{s.sessionIndex}:{s.score}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {auth.antiDegradation.tasks.map((task, tIdx) => (
               <div key={`${task.id}-${task.sessionIndex ?? 1}-${tIdx}`} className="mc-subtle rounded-lg p-3.5 space-y-2.5">
@@ -632,18 +479,18 @@ export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityRep
                   </div>
                   <span
                     className={`font-mono text-xs font-bold shrink-0 ${
-                      task.score >= 80 ? 'text-emerald-400' : task.score >= 50 ? 'text-amber-400' : 'text-rose-400'
+                      task.score == null ? 'text-slate-400' : task.score >= 80 ? 'text-emerald-400' : task.score >= 50 ? 'text-amber-400' : 'text-rose-400'
                     }`}
                   >
-                    {task.score}/100
+                    {task.score == null ? '未计分' : `${task.score}/100`}
                   </span>
                 </div>
                 <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
                   <div
                     className={`h-full ${
-                      task.score >= 80 ? 'bg-emerald-500' : task.score >= 50 ? 'bg-amber-500' : 'bg-rose-500'
+                      task.score == null ? '' : task.score >= 80 ? 'bg-emerald-500' : task.score >= 50 ? 'bg-amber-500' : 'bg-rose-500'
                     }`}
-                    style={{ width: `${task.score}%` }}
+                    style={{ width: `${task.score ?? 0}%` }}
                   />
                 </div>
                 <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
@@ -651,6 +498,14 @@ export function AuthenticityTab({ auth, claimedModel }: { auth?: AuthenticityRep
                   <span>{task.reasoningObserved ? '观测到思考过程' : '直出回答'}</span>
                 </div>
                 <div className="space-y-1 pt-1 border-t border-slate-800/70">
+                  {(task.diagnostic || task.error) && <p className="text-[11px]">{task.diagnostic || task.error}</p>}
+                  {task.attempts?.map((attempt, i) => (
+                    <div className="text-[11px] text-slate-400 font-mono" key={i}>
+                      #{i + 1} · {attempt.outcome} · {attempt.latencyMs} ms
+                      {attempt.maxTokens ? ` · max ${attempt.maxTokens}` : ''}
+                      {attempt.error && <div>{attempt.error}</div>}
+                    </div>
+                  ))}
                   {task.assertions.map((a, idx) => (
                     <div key={idx} className="text-[11px] font-mono flex items-center justify-between gap-2">
                       <span className={a.passed ? 'text-emerald-400' : 'text-rose-400'}>

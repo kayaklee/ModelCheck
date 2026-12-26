@@ -1,3 +1,4 @@
+import { budgets } from '../evaluation-policy.js';
 import type { AssertionResult, ProtocolProbeResult } from '../types.js';
 import { executeInstrumentedRequest } from '../http-client.js';
 import {
@@ -40,7 +41,7 @@ export async function runOpenAIChatSuite(
     headers: { ...baseHeaders, Accept: 'application/json' },
     body: {
       model: ctx.model,
-      max_tokens: 64,
+      max_tokens: budgets.basic.maxTokens,
       stream: false,
       messages: [{ role: 'user', content: 'Reply with exactly the two letters: OK' }],
     },
@@ -87,7 +88,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'text/event-stream' },
       body: {
         model: ctx.model,
-        max_tokens: 1024,
+        max_tokens: budgets.basic.maxTokens,
         stream: true,
         stream_options: { include_usage: true },
         messages: [{ role: 'user', content: 'Write a concise 4-sentence paragraph explaining how TCP congestion control works.' }],
@@ -131,7 +132,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 64,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         messages: [
           { role: 'system', content: 'Always prefix every reply with the exact token [SYS_OK].' },
@@ -151,7 +152,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 48,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         messages: [
           { role: 'developer', content: 'Reply with the single word DEV_ROLE_OK.' },
@@ -207,7 +208,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 128,
+        max_tokens: budgets.basic.maxTokens,
         stop: ['STOP_HERE'],
         stream: false,
         messages: [{ role: 'user', content: 'Output literally: ALPHA BETA STOP_HERE GAMMA DELTA' }],
@@ -223,7 +224,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 32,
+        max_tokens: budgets.basic.maxTokens,
         temperature: 0,
         stream: false,
         messages: [{ role: 'user', content: 'Reply OK.' }],
@@ -264,7 +265,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 256,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         response_format: {
           type: 'json_schema',
@@ -349,7 +350,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 256,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         tools,
         tool_choice: 'auto',
@@ -379,7 +380,7 @@ export async function runOpenAIChatSuite(
         headers: { ...baseHeaders, Accept: 'application/json' },
         body: {
           model: ctx.model,
-          max_tokens: 180,
+          max_tokens: budgets.basic.maxTokens,
           stream: false,
           tools,
           messages: [
@@ -436,7 +437,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'text/event-stream' },
       body: {
         model: ctx.model,
-        max_tokens: 180,
+        max_tokens: budgets.basic.maxTokens,
         stream: true,
         stream_options: { include_usage: true },
         tools: [
@@ -493,7 +494,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 256,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         parallel_tool_calls: true,
         tools: [
@@ -552,7 +553,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 384,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         messages: [
           {
@@ -615,7 +616,7 @@ export async function runOpenAIChatSuite(
         headers: { ...baseHeaders, Accept: 'application/json' },
         body: {
           model: ctx.model,
-          max_tokens: 512,
+          max_tokens: budgets.basic.maxTokens,
           stream: false,
           messages: [
             {
@@ -670,7 +671,7 @@ export async function runOpenAIChatSuite(
         headers: { ...baseHeaders, Accept: 'application/json' },
         body: {
           model: ctx.model,
-          max_tokens: 384,
+          max_tokens: budgets.basic.maxTokens,
           stream: false,
           messages: [
             {
@@ -726,7 +727,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 512,
+        max_tokens: budgets.basic.maxTokens,
         reasoning_effort: 'low',
         stream: false,
         messages: [{ role: 'user', content: 'What is 17 * 29? Reply with just the number.' }],
@@ -767,7 +768,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 64,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         messages: [
           { role: 'system', content: doc },
@@ -785,7 +786,7 @@ export async function runOpenAIChatSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         model: ctx.model,
-        max_tokens: 64,
+        max_tokens: budgets.basic.maxTokens,
         stream: false,
         messages: [
           { role: 'system', content: doc },

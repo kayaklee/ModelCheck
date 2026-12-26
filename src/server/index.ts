@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import type { AuditConfig, AuditProgressEvent, AuditReport, HarnessName, ReportLocale } from '../core/types.js';
 import { discoverModels } from '../core/model-discovery.js';
+import { normalizeBaseUrl } from '../core/url-resolver.js';
 import { runFullAudit } from '../core/auditor.js';
+import { isValidModelConcurrency, MODEL_CONCURRENCY_ERROR } from '../core/concurrency.js';
 import { loadDubiasBankMeta } from '../core/fingerprint/dubias-core.js';
 import { loadTokenizerBank } from '../core/fingerprint/tokenizer-probe.js';
 import { matchExpectedBankModel } from '../core/fingerprint/expected-model.js';
@@ -156,7 +158,22 @@ export async function startWebServer(opts: WebServerOptions = {}) {
 
       // Discover models (HTTP API or Local Harness)
       if (method === 'POST' && pathname === '/api/discover') {
-        const body = await readJsonBody<{ baseUrl?: string; apiKey?: string; harness?: string; locale?: ReportLocale | 'auto' }>(req);
+        const body = await readJsonBody<{
+          baseUrl?: string; apiKey?: string; probeProtocols?: boolean; modelConcurrency?: number;
+          harness?: string; locale?: ReportLocale | 'auto';
+        }>(req);
+        if (body.modelConcurrency !== undefined && !isValidModelConcurrency(body.modelConcurrency)) {
+          sendJson(res, 400, { error: MODEL_CONCURRENCY_ERROR });
+          return;
+        }
+        if (body.probeProtocols !== undefined && typeof body.probeProtocols !== 'boolean') {
+          sendJson(res, 400, { error: 'probeProtocols must be a boolean.' });
+          return;
+        }
+        if (body.harness && body.probeProtocols) {
+          sendJson(res, 400, { error: 'Protocol discovery requires an HTTP API target.' });
+          return;
+        }
         const dubiasMeta = loadDubiasBankMeta();
         const matcher = (id: string) =>
           matchExpectedBankModel(
@@ -176,22 +193,54 @@ export async function startWebServer(opts: WebServerOptions = {}) {
           }
           return;
         }
-        if (!body.baseUrl || !body.apiKey) {
+        if (typeof body.baseUrl !== 'string' || !body.baseUrl.trim() || typeof body.apiKey !== 'string' || !body.apiKey.trim()) {
           sendJson(res, 400, { error: 'baseUrl and apiKey (or harness) are required.' });
           return;
         }
-        const discovery = await discoverModels({
-          baseUrl: body.baseUrl,
-          apiKey: body.apiKey,
-          matchExpectedBankCategory: matcher,
-        });
-        sendJson(res, 200, discovery);
+        try {
+          normalizeBaseUrl(body.baseUrl);
+        } catch {
+          sendJson(res, 400, { error: 'Invalid HTTP API baseUrl.' });
+          return;
+        }
+
+        const controller = new AbortController();
+        res.once('close', () => controller.abort());
+        const streamProgress = body.probeProtocols && req.headers.accept === 'application/x-ndjson';
+        if (streamProgress) {
+          res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store' });
+        }
+        try {
+          const discovery = await discoverModels({
+            baseUrl: body.baseUrl,
+            apiKey: body.apiKey.trim(),
+            probeProtocols: body.probeProtocols,
+            modelConcurrency: body.modelConcurrency,
+            signal: controller.signal,
+            onProtocolProgress: streamProgress
+              ? (completed, total) => res.write(JSON.stringify({ completed, total }) + '\n')
+              : undefined,
+            matchExpectedBankCategory: matcher,
+          });
+          if (controller.signal.aborted) return;
+          if (streamProgress) res.end(JSON.stringify({ result: discovery }) + '\n');
+          else sendJson(res, 200, discovery);
+        } catch (err) {
+          if (controller.signal.aborted) return;
+          if (!streamProgress) throw err;
+          res.end(JSON.stringify({ error: 'Model discovery failed.' }) + '\n');
+        }
         return;
       }
 
       // Start audit job
       if (method === 'POST' && pathname === '/api/audits') {
         const config = await readJsonBody<AuditConfig>(req);
+        const { modelConcurrency = config.concurrency } = config;
+        if (modelConcurrency !== undefined && !isValidModelConcurrency(modelConcurrency)) {
+          sendJson(res, 400, { error: MODEL_CONCURRENCY_ERROR });
+          return;
+        }
         const h: HarnessName | undefined = normalizeHarnessName(config.harness);
         if (!h && (!config.baseUrl || !config.apiKey)) {
           sendJson(res, 400, { error: 'baseUrl and apiKey (or harness) are required.' });

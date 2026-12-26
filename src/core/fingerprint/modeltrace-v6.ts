@@ -27,6 +27,7 @@ interface ModelTraceCoreModule {
     unknown_probability: number;
     rival_dominance_ratio: number | null;
     unknown_dominance_ratio: number | null;
+    decision_checks: { tau_abs: boolean; dom_rival: boolean; dom_u: boolean };
     results: {
       model: string;
       display_name: string;
@@ -93,6 +94,11 @@ export async function analyzeWithModelTraceOpenSet(
       unknownProbability: Math.round(raw.unknown_probability * 10000) / 10000,
       rejectReason: raw.reject_reason || null,
       rejectReasonZh: raw.reject_reason_zh || null,
+      decisionChecks: {
+        minimumProbability: raw.decision_checks.tau_abs,
+        rivalDominance: raw.decision_checks.dom_rival,
+        unknownDominance: raw.decision_checks.dom_u,
+      },
       rivalDominanceRatio:
         typeof raw.rival_dominance_ratio === 'number' && Number.isFinite(raw.rival_dominance_ratio)
           ? Math.round(raw.rival_dominance_ratio * 100) / 100

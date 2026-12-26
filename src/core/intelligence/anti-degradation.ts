@@ -13,10 +13,13 @@ import type {
   HarnessName,
   NormalizedUsage,
 } from '../types.js';
-import { executeInstrumentedRequest } from '../http-client.js';
-import { executeHarnessPrompt } from '../harness/runner.js';
+import { generationAttempt } from '../generation.js';
+import { runWithConcurrency } from '../concurrency.js';
+import { benchmarkEffort, benchmarkHarness, nativeProtocol, type BenchmarkTarget } from '../harness/benchmark.js';
+import { executeHarnessPrompt, resolveHarnessBinary } from '../harness/runner.js';
+import { evaluationRounds } from '../evaluation-policy.js';
+export { defaultRoundsForPreset } from '../evaluation-policy.js';
 import { pickText, type ReportLocale } from '../locale.js';
-import { endpointForFormat, resolveEndpoints } from '../url-resolver.js';
 import type { BenchmarkTaskSpec } from './task-types.js';
 import {
   buildArcAgi2Task,
@@ -52,8 +55,9 @@ export interface RunAntiDegradationOptions {
   preset?: AuditPreset;
   /** Legacy shorthand mapped to preset='quick' when `preset` is not explicitly supplied. */
   quick?: boolean;
-  /** Number of independent isolated sessions (rounds) to evaluate degradation probability (default: 1 quick/standard, 2 deep). */
+  /** Number of independent isolated sessions (rounds) to evaluate degradation probability (default: 3 quick, 4 standard, 5 deep). */
   rounds?: number;
+  questionMode?: 'repeat' | 'variant';
   /** Max concurrent benchmark calls inside each session (default: 4). */
   concurrency?: number;
   /** Delay between independent sessions in ms (default: 200). */
@@ -69,10 +73,6 @@ export function normalizeAuditPreset(raw?: string): AuditPreset {
   if (v === 'fast' || v === 'quick') return 'quick';
   if (v === 'deep') return 'deep';
   return 'standard';
-}
-
-export function defaultRoundsForPreset(preset: AuditPreset): number {
-  return preset === 'deep' ? 2 : 1;
 }
 
 export function taskCountForPreset(preset: AuditPreset): number {
@@ -201,8 +201,8 @@ export function computeBenchmarkComparison(
   } else if (overallScore <= bottom.score) {
     positionSummary = pickText(
       locale,
-      `当前得分 ${overallScore}/100，持平或低于最低标定基准 ${bottom.model} (${bottom.score})，处于轻量弱模或明显降智区间。`,
-      `Score ${overallScore}/100 is at or below lowest calibrated reference ${bottom.model} (${bottom.score}), indicating lightweight or degraded performance.`,
+      `当前得分 ${overallScore}/100，持平或低于最低标定基准 ${bottom.model} (${bottom.score})，仅凭分数无法判断模型是否被替换。`,
+      `Score ${overallScore}/100 is at or below lowest calibrated reference ${bottom.model} (${bottom.score}). A low score alone cannot establish model substitution.`,
     );
   } else if (upper && lower) {
     if (Math.abs(overallScore - nearest.score) <= 2.5) {
@@ -230,62 +230,13 @@ export function computeBenchmarkComparison(
     presetBasis: preset,
     closestAnchors,
     positionSummary,
-    anchors,
+    anchors: [...anchors].reverse(),
   };
-}
-
-function buildTextRequest(
-  format: ApiFormat,
-  model: string,
-  prompt: string,
-  maxTokens: number,
-  enableReasoning = false,
-): { headers: Record<string, string>; body: unknown } {
-  if (format === 'anthropic') {
-    const body: Record<string, unknown> = {
-      model,
-      max_tokens: maxTokens,
-      stream: false,
-      messages: [{ role: 'user', content: prompt }],
-    };
-    if (enableReasoning) {
-      body.thinking = { type: 'adaptive' };
-      body.output_config = { effort: 'medium' };
-    }
-    return { headers: { 'anthropic-version': '2023-06-01', Accept: 'application/json' }, body };
-  }
-  if (format === 'responses') {
-    const body: Record<string, unknown> = {
-      model,
-      input: [{ role: 'user', content: prompt }],
-      max_output_tokens: maxTokens,
-      stream: false,
-      store: false,
-    };
-    if (enableReasoning) body.reasoning = { effort: 'medium' };
-    return { headers: { Accept: 'application/json' }, body };
-  }
-  if (format === 'gemini') {
-    return {
-      headers: { Accept: 'application/json' },
-      body: {
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: { maxOutputTokens: maxTokens },
-      },
-    };
-  }
-  const body: Record<string, unknown> = {
-    model,
-    messages: [{ role: 'user', content: prompt }],
-    max_tokens: maxTokens,
-    stream: false,
-  };
-  return { headers: { Accept: 'application/json' }, body };
 }
 
 /**
  * Builds the tiered MECE benchmark battery for an independent session:
- * - 'quick' (alias 'fast'): 6 fast high-signal calls (~40s at 4x concurrency)
+ * - 'quick' (alias 'fast'): 6 calls per round
  * - 'standard' (default): Golden-12 (12 calls / 62 items across 5 empirically calibrated MECE pillars)
  * - 'deep': Balanced-14 + Full Dynamic v4 7-Dim Anti-Degradation Suite (21 calls, zero duplication of T7)
  */
@@ -342,7 +293,12 @@ export function buildTaskSpecsForSession(
   ];
 }
 
-function computeWeightedScore(tasks: readonly AntiDegradationTaskResult[]): number {
+type Scored = AntiDegradationTaskResult & { score: number };
+function scored(t: AntiDegradationTaskResult): t is Scored {
+  return t.score !== null && !t.error;
+}
+
+function computeWeightedScore(tasks: readonly Scored[]): number {
   if (tasks.length === 0) return 0;
   const weightedTasks = tasks.filter((t) => typeof t.weight === 'number' && t.weight > 0);
   if (weightedTasks.length === tasks.length) {
@@ -354,11 +310,9 @@ function computeWeightedScore(tasks: readonly AntiDegradationTaskResult[]): numb
   return Math.round(tasks.reduce((sum, t) => sum + t.score, 0) / tasks.length);
 }
 
-function computePillarScores(sessions: readonly AntiDegradationSessionRecord[]): AntiDegradationPillarScore[] | undefined {
-  const allTasks = sessions.flatMap((s) => s.tasks);
+function computePillarScores(allTasks: readonly Scored[]): AntiDegradationPillarScore[] | undefined {
   if (!allTasks.some((t) => Boolean(t.pillar))) return undefined;
 
-  const sessionCount = Math.max(1, sessions.length);
   const byPillar = new Map<
     string,
     { label: string; sources: Set<string>; weightedSum: number; weightSum: number; taskCount: number; questionCount: number }
@@ -388,9 +342,9 @@ function computePillarScores(sessions: readonly AntiDegradationSessionRecord[]):
     label: v.label,
     source: Array.from(v.sources).join(' + '),
     score: v.weightSum > 0 ? round1(v.weightedSum / v.weightSum) : 0,
-    weight: round1(v.weightSum / sessionCount),
-    taskCount: Math.round(v.taskCount / sessionCount),
-    questionCount: Math.round(v.questionCount / sessionCount),
+    weight: round1(v.weightSum),
+    taskCount: v.taskCount,
+    questionCount: v.questionCount,
   }));
 }
 
@@ -403,260 +357,101 @@ export function summarizeAntiDegradationSessions(input: {
   presetUsed?: AuditPreset;
   suiteName?: string;
   sessions: AntiDegradationSessionRecord[];
+  plannedRounds?: number;
+  plannedCount?: number;
+  questionMode?: 'repeat' | 'variant';
+  questionIdsByTask?: Map<string, string[]>;
 }): AntiDegradationSummary {
   const { locale, protocolUsed, sessions, presetUsed, suiteName } = input;
+  const sessionCount = sessions.length;
+  const plannedRounds = input.plannedRounds ?? sessionCount;
   const allTasks = sessions.flatMap((s) => s.tasks);
   const totalCount = allTasks.length;
-  const passedCount = allTasks.filter((t) => t.passed).length;
-  const failedCount = totalCount - passedCount;
-
-  const sessionScores = sessions.map((s) => s.score);
-  const overallScore =
-    sessions.length > 0
-      ? allTasks.every((t) => typeof t.weight === 'number' && t.weight > 0)
-        ? Math.round(sessionScores.reduce((a, b) => a + b, 0) / sessions.length)
-        : computeWeightedScore(allTasks)
-      : 0;
-
-  const sessionCount = sessions.length;
-  const degradedSessionCount = sessions.filter((s) => s.degraded).length;
-  const degradationProbabilityPct = sessionCount > 0 ? round1((degradedSessionCount / sessionCount) * 100) : 0;
-  const sessionDegradationCi95 = wilsonIntervalPct(degradedSessionCount, sessionCount);
-
-  const taskDegradationRatePct = totalCount > 0 ? round1((failedCount / totalCount) * 100) : 0;
-  const taskDegradationCi95 = wilsonIntervalPct(failedCount, totalCount);
-
-  const minSessionScore = sessionScores.length > 0 ? Math.min(...sessionScores) : 0;
-  const maxSessionScore = sessionScores.length > 0 ? Math.max(...sessionScores) : 0;
-  const meanSessionScore =
-    sessionScores.length > 0 ? sessionScores.reduce((a, b) => a + b, 0) / sessionScores.length : 0;
-  const sessionScoreStddev =
-    sessionScores.length > 1
-      ? round1(
-          Math.sqrt(
-            sessionScores.reduce((acc, v) => acc + (v - meanSessionScore) ** 2, 0) / sessionScores.length,
-          ),
-        )
-      : 0;
-
-  const intermittentDegradationDetected =
-    sessionCount >= 2 &&
-    degradedSessionCount > 0 &&
-    degradedSessionCount < sessionCount &&
-    maxSessionScore >= 60 &&
-    (minSessionScore < 55 || maxSessionScore - minSessionScore >= 20);
-
-  const observedModelsSet = new Set<string>();
-  for (const s of sessions) {
-    for (const m of s.observedModels) observedModelsSet.add(m);
+  const plannedCount = input.plannedCount ?? totalCount;
+  const valid = allTasks.filter(scored);
+  const validCount = valid.length;
+  const passedCount = valid.filter(t => t.passed).length;
+  const coveragePct = plannedCount ? round1(100 * validCount / plannedCount) : 0;
+  const questionMode = input.questionMode ?? 'repeat';
+  const byTask = new Map<string, AntiDegradationTaskResult[]>();
+  for (const task of allTasks) {
+    if (!byTask.has(task.id)) byTask.set(task.id, []);
+    byTask.get(task.id)!.push(task);
   }
-  const observedModelsAcrossSessions = Array.from(observedModelsSet);
 
-  const byTaskId = new Map<string, AntiDegradationTaskResult[]>();
-  for (const t of allTasks) {
-    const arr = byTaskId.get(t.id) ?? [];
-    arr.push(t);
-    byTaskId.set(t.id, arr);
-  }
-  const taskAggregates: AntiDegradationTaskAggregate[] = Array.from(byTaskId.values()).map((runs) => {
+  // Average within each task before weighting. Missing runs must not change the relative weights.
+  const means: Scored[] = [];
+  const taskAggregates: AntiDegradationTaskAggregate[] = Array.from(byTask.values(), runs => {
     const first = runs[0];
-    const passRuns = runs.filter((r) => r.passed).length;
-    const failRuns = runs.length - passRuns;
-    const reasoningRuns = runs.filter((r) => r.reasoningObserved).length;
-    const scores = runs.map((r) => r.score);
+    const graded = runs.filter(scored);
+    const scores = graded.map(t => t.score);
+    const n = graded.length;
+    const passedRuns = graded.filter(t => t.passed).length;
+    const mean = n ? scores.reduce((a,b) => a+b, 0) / n : null;
+    if (mean !== null) means.push({ ...first, score: mean });
+    const byRound = new Map(runs.map((r, i) => [r.sessionIndex ?? i+1, r]));
+    const ordered = Array.from({ length: plannedRounds }, (_, i) => byRound.get(i+1));
+    const questionIds = questionMode === 'repeat'
+      ? new Set(input.questionIdsByTask?.get(first.id) ??
+          graded.flatMap(r => r.assertions.filter(a => /^Q\d+_/.test(a.name)).map(a => a.name)))
+      : new Set<string>();
     return {
-      id: first.id,
-      name: first.name,
-      category: first.category,
-      runs: runs.length,
-      passedRuns: passRuns,
-      failedRuns: failRuns,
-      passRatePct: round1((passRuns / runs.length) * 100),
-      degradationRatePct: round1((failRuns / runs.length) * 100),
-      meanScore: Math.round(scores.reduce((a, b) => a + b, 0) / scores.length),
-      minScore: Math.min(...scores),
-      maxScore: Math.max(...scores),
-      reasoningRatePct: round1((reasoningRuns / runs.length) * 100),
+      id: first.id, name: first.name, category: first.category, runs: runs.length,
+      validRuns: n, passedRuns, failedRuns: n-passedRuns,
+      roundScores: ordered.map(t => t && scored(t) ? t.score : null),
+      questions: Array.from(questionIds, id => ({
+        id, roundScores: ordered.map(t => t && scored(t)
+          ? (t.assertions.find(a => a.name === id)?.passed ? 100 : 0) : null),
+      })),
+      passRatePct: n ? round1(100 * passedRuns / n) : null,
+      degradationRatePct: n ? round1(100 * (n-passedRuns) / n) : null,
+      meanScore: mean === null ? null : round1(mean),
+      minScore: n ? Math.min(...scores) : null, maxScore: n ? Math.max(...scores) : null,
+      reasoningRatePct: round1(100 * runs.filter(t => t.reasoningObserved).length / runs.length),
     };
   });
-
-  const pillarScores = computePillarScores(sessions);
-  const capabilityTier = classifyCapabilityTier(overallScore);
-  const benchmarkComparison = computeBenchmarkComparison(overallScore, presetUsed ?? 'standard', locale);
-
+  const sufficient = plannedCount > 0 && validCount >= plannedCount * 0.8 &&
+    means.length === byTask.size && means.length * plannedRounds >= plannedCount && sessionCount === plannedRounds;
+  const overallScore = sufficient ? computeWeightedScore(means) : null;
+  const complete = sessions.filter((s): s is AntiDegradationSessionRecord & {score: number} =>
+    s.score !== null && s.tasks.length > 0 && s.tasks.every(scored));
+  const n = complete.length;
+  const degradedSessionCount = complete.filter(s => s.degraded).length;
+  const degradationProbabilityPct = sufficient && n >= 2 ? round1(100 * degradedSessionCount / n) : null;
+  const scores = complete.map(s => s.score);
+  const minSessionScore = n ? Math.min(...scores) : null;
+  const maxSessionScore = n ? Math.max(...scores) : null;
+  const avg = n ? scores.reduce((a,b) => a+b, 0) / n : 0;
+  const sessionScoreStddev = n >= 2 ? round1(Math.sqrt(scores.reduce((a,b) => a + (b-avg)**2, 0) / n)) : null;
+  const intermittentDegradationDetected = sufficient && degradedSessionCount > 0 && degradedSessionCount < n &&
+    maxSessionScore !== null && minSessionScore !== null && maxSessionScore >= 60 &&
+    (minSessionScore < 55 || maxSessionScore - minSessionScore >= 20);
+  const observedModelsAcrossSessions = Array.from(new Set(sessions.flatMap(s => s.observedModels)));
   const degradationFlags: string[] = [];
-  if (intermittentDegradationDetected) {
-    degradationFlags.push(
-      pickText(
-        locale,
-        `🚨 检出跨独立 Session 间歇性/概率性降智：${degradedSessionCount}/${sessionCount} 个 Session 异常（降智概率 ${degradationProbabilityPct}%，95% CI ${sessionDegradationCi95[0]}%–${sessionDegradationCi95[1]}%），单轮得分在 ${minSessionScore}–${maxSessionScore} 间剧烈波动，疑似上游混合模型池切流或动态缩减推理预算！`,
-        `🚨 Intermittent / probabilistic degradation across independent sessions: ${degradedSessionCount}/${sessionCount} sessions degraded (${degradationProbabilityPct}% prob, 95% CI ${sessionDegradationCi95[0]}%–${sessionDegradationCi95[1]}%), score spread ${minSessionScore}–${maxSessionScore}—suspected mixed-pool routing or dynamic reasoning throttling!`,
-      ),
-    );
-  } else if (degradedSessionCount > 0 && sessionCount >= 2) {
-    degradationFlags.push(
-      pickText(
-        locale,
-        `多 Session 降智评估：${degradedSessionCount}/${sessionCount} 个独立 Session 未达标（降智概率 ${degradationProbabilityPct}%，95% CI ${sessionDegradationCi95[0]}%–${sessionDegradationCi95[1]}%，任务失效率 ${taskDegradationRatePct}%）。`,
-        `Multi-session degradation audit: ${degradedSessionCount}/${sessionCount} independent sessions degraded (${degradationProbabilityPct}% prob, 95% CI ${sessionDegradationCi95[0]}%–${sessionDegradationCi95[1]}%, task failure rate ${taskDegradationRatePct}%).`,
-      ),
-    );
-  }
-
-  if (observedModelsAcrossSessions.length > 1) {
-    degradationFlags.push(
-      pickText(
-        locale,
-        `跨 Session 响应回传模型漂移：[${observedModelsAcrossSessions.join(', ')}]，疑似不同 Session 被路由至不同上游模型。`,
-        `Cross-session echoed model drift observed: [${observedModelsAcrossSessions.join(', ')}], suggesting heterogeneous upstream routing across sessions.`,
-      ),
-    );
-  }
-
-  // Flag guard-task failures (and legacy tasks where isGuardTask is undefined) without false-alarming on open-ceiling frontier tasks
-  for (const agg of taskAggregates) {
-    const sampleRuns = byTaskId.get(agg.id) ?? [];
-    const isGuard = sampleRuns.every((r) => r.isGuardTask !== false);
-    if (!isGuard || agg.failedRuns === 0) continue;
-    const rateNote = sessionCount > 1 ? ` (${agg.failedRuns}/${agg.runs} 轮失败, 失效率 ${agg.degradationRatePct}%)` : '';
-    const rateNoteEn = sessionCount > 1 ? ` (${agg.failedRuns}/${agg.runs} sessions failed, ${agg.degradationRatePct}% fail rate)` : '';
-
-    if (agg.category === 'long_context_ledger') {
-      degradationFlags.push(
-        pickText(
-          locale,
-          `超长上下文指针交换与时态聚合未达标${rateNote}（警惕上下文截断或注意力退化）`,
-          `Long-context pointer swap & temporal ledger missed target${rateNoteEn} (possible context truncation or attention degradation)`,
-        ),
-      );
-    } else if (agg.category === 'constraint_optimization') {
-      degradationFlags.push(
-        pickText(
-          locale,
-          `组合规划与博弈极小极大未达标${rateNote}（警惕推理深度被削弱或小模型替代）`,
-          `Combinatorial planning & minimax guard missed target${rateNoteEn} (possible reduced reasoning depth or smaller-model substitution)`,
-        ),
-      );
-    } else if (agg.category === 'algorithmic_reasoning') {
-      degradationFlags.push(
-        pickText(
-          locale,
-          `密文逆向与双指针图推演错误${rateNote}（警惕量化降智或思考预算受限）`,
-          `Cipher inversion & functional-graph trace failed${rateNoteEn} (possible quantization degradation or constrained thinking budget)`,
-        ),
-      );
-    } else if (agg.category === 'strict_instruction') {
-      degradationFlags.push(
-        pickText(
-          locale,
-          `多约束词环与抗注入指令遵循失分${rateNote}（警惕低配模型替换或系统提示干扰）`,
-          `Strict 10-word ring & anti-injection guard lost points${rateNoteEn} (possible weaker model or system prompt interference)`,
-        ),
-      );
-    } else if (agg.category === 'code_bug_diagnosis') {
-      degradationFlags.push(
-        pickText(
-          locale,
-          `依赖图深层缺陷反例构造未通过 VM 差分验证${rateNote}（警惕推理能力下降）`,
-          `Reactive-graph state-downgrade counterexample failed VM differential check${rateNoteEn} (possible reasoning degradation)`,
-        ),
-      );
-    } else if (agg.category === 'tool_routing') {
-      degradationFlags.push(
-        pickText(
-          locale,
-          `有状态队列 Agent 工具路由与权限锁失分${rateNote}（警惕状态追踪退化）`,
-          `Stateful tool-queue routing & lock guard failed${rateNoteEn} (possible state-tracking degradation)`,
-        ),
-      );
-    } else if (agg.category === 'formal_logic_abstention') {
-      degradationFlags.push(
-        pickText(
-          locale,
-          `最小冲突核与多世界边界拒答失分${rateNote}（警惕过度脑补或逻辑退化）`,
-          `UNSAT core & multi-world abstention guard failed${rateNoteEn} (possible hallucination or logic degradation)`,
-        ),
-      );
-    } else if (agg.category === 'graduate_reasoning' && agg.meanScore < 60) {
-      degradationFlags.push(
-        pickText(
-          locale,
-          `SuperGPQA-Hard 研究生跨学科推理得分偏低 (${agg.meanScore}/100)${rateNote}（疑似小模型或严重降智）`,
-          `SuperGPQA-Hard graduate reasoning score unusually low (${agg.meanScore}/100)${rateNoteEn} (possible weak model substitution)`,
-        ),
-      );
-    }
-  }
-
-  // Flag severe parametric knowledge collapse (strong signal of lightweight/mini model substitution)
-  const sqaPillar = pillarScores?.find((p) => p.pillar === 'parametric_knowledge');
-  if (sqaPillar && sqaPillar.score < 35) {
-    degradationFlags.push(
-      pickText(
-        locale,
-        `SimpleQA Verified 纯参数事实容量过低 (${sqaPillar.score}/100)，显著低于中高端模型基线（典型旗舰 60–80、中杯 55–68、轻量小模型 25–48），高度警惕被替换为小参数模型！`,
-        `SimpleQA Verified parametric factuality is critically low (${sqaPillar.score}/100), well below mid/frontier baselines (typical frontier 60–80, mid-tier 55–68, lightweight 25–48)—strong indicator of lightweight model substitution!`,
-      ),
-    );
-  }
-
-  const status =
-    overallScore >= 55 && !intermittentDegradationDetected && degradationProbabilityPct <= 20
-      ? 'pass'
-      : overallScore >= 40 && degradationProbabilityPct <= 50
-        ? 'warn'
-        : 'fail';
-
+  if (validCount < plannedCount) degradationFlags.push(pickText(locale,
+    `可评分 ${validCount}/${plannedCount} 组，未完成的请求不计为答错。`,
+    `${validCount}/${plannedCount} groups scored. Incomplete requests were excluded.`));
+  if (intermittentDegradationDetected) degradationFlags.push(pickText(locale,
+    `${n} 轮完整测试得分在 ${minSessionScore}–${maxSessionScore} 之间，建议复核表现波动。`,
+    `Scores varied from ${minSessionScore} to ${maxSessionScore} across ${n} complete rounds.`));
+  if (observedModelsAcrossSessions.length > 1) degradationFlags.push(pickText(locale,
+    '接口返回了多个模型名，建议核对路由。', 'Multiple model names were reported. Check routing.'));
+  const rate = degradationProbabilityPct ?? 0;
   return {
-    status,
-    protocolUsed,
-    presetUsed,
-    suiteName,
-    capabilityTier,
-    benchmarkComparison,
-    pillarScores,
-    overallScore,
-    passedCount,
-    totalCount,
-    sessionCount,
-    degradedSessionCount,
-    degradationProbabilityPct,
-    sessionDegradationCi95,
-    taskDegradationRatePct,
-    taskDegradationCi95,
-    minSessionScore,
-    maxSessionScore,
-    sessionScoreStddev,
-    intermittentDegradationDetected,
-    observedModelsAcrossSessions,
-    sessions,
-    taskAggregates,
-    degradationFlags,
-    tasks: allTasks,
+    status: overallScore === null ? 'evidence_insufficient'
+      : overallScore >= 55 && !intermittentDegradationDetected && rate <= 20 && validCount === plannedCount ? 'pass'
+        : overallScore >= 40 && rate <= 50 ? 'warn' : 'fail',
+    protocolUsed, presetUsed, suiteName, questionMode, plannedRounds, plannedCount, validCount, coveragePct,
+    capabilityTier: overallScore === null ? undefined : classifyCapabilityTier(overallScore),
+    benchmarkComparison: overallScore === null ? undefined : computeBenchmarkComparison(overallScore, presetUsed, locale),
+    pillarScores: sufficient ? computePillarScores(means) : undefined,
+    overallScore, passedCount, totalCount, sessionCount, completeSessionCount: n, degradedSessionCount,
+    degradationProbabilityPct, sessionDegradationCi95: wilsonIntervalPct(degradedSessionCount, n),
+    taskDegradationRatePct: validCount ? round1(100 * (validCount - passedCount) / validCount) : null,
+    taskDegradationCi95: wilsonIntervalPct(validCount - passedCount, validCount),
+    minSessionScore, maxSessionScore, sessionScoreStddev, intermittentDegradationDetected,
+    observedModelsAcrossSessions, sessions, taskAggregates, degradationFlags, tasks: allTasks,
   };
-}
-
-async function runWithConcurrency<T, R>(
-  items: readonly T[],
-  concurrency: number,
-  signal: AbortSignal | undefined,
-  worker: (item: T, index: number) => Promise<R>,
-): Promise<(R | undefined)[]> {
-  const results = new Array<R | undefined>(items.length);
-  let cursor = 0;
-  const workerCount = Math.max(1, Math.min(concurrency, items.length));
-
-  const runLoop = async () => {
-    while (cursor < items.length) {
-      if (signal?.aborted) break;
-      const idx = cursor;
-      cursor += 1;
-      results[idx] = await worker(items[idx], idx);
-    }
-  };
-
-  await Promise.all(Array.from({ length: workerCount }, () => runLoop()));
-  return results;
 }
 
 export async function runAntiDegradationSuite(opts: RunAntiDegradationOptions): Promise<{
@@ -665,17 +460,32 @@ export async function runAntiDegradationSuite(opts: RunAntiDegradationOptions): 
 }> {
   const locale: ReportLocale = opts.locale ?? 'zh';
   const preset: AuditPreset = opts.preset ?? (opts.quick ? 'quick' : 'standard');
-  const isHarness = Boolean(opts.harness);
-  const endpoints = !isHarness && opts.baseUrl ? resolveEndpoints(opts.baseUrl) : undefined;
-  const url = endpoints ? endpointForFormat(endpoints, opts.format, opts.model, false) : '';
-  const authHeaders: Record<string, string> = { ...(opts.extraHeaders ?? {}) };
-  if (!isHarness && opts.apiKey) {
-    if (opts.format === 'anthropic') authHeaders['x-api-key'] = opts.apiKey;
-    else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
-    else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
+  const totalSessions = evaluationRounds(preset, opts.rounds);
+  const harness = opts.harness ?? benchmarkHarness(opts.model);
+  const binary = harness && (opts.harnessBinaryPath ?? resolveHarnessBinary(harness));
+  const protocolUsed = opts.harness ? 'harness' : harness ? nativeProtocol[harness] : opts.format;
+  const execution: NonNullable<AntiDegradationSummary['execution']> = {
+    mode: opts.harness ? 'local' : 'remote', harness, effort: benchmarkEffort,
+  };
+  const plan = {
+    locale, protocolUsed, presetUsed: preset, suiteName: suiteNameForPreset(preset, locale),
+    questionMode: opts.questionMode, plannedRounds: totalSessions, plannedCount: totalSessions * taskCountForPreset(preset),
+  };
+  if (!harness || !binary || (!opts.harness && (!opts.baseUrl || !opts.apiKey))) {
+    const error = !harness
+      ? pickText(locale, '该模型没有对应的官方答题 CLI，能力题未运行。', 'No matching official CLI. Capability tasks were skipped.')
+      : !binary
+        ? pickText(locale, `未安装 ${harness}，能力题未运行。`, `Missing ${harness}. Capability tasks were skipped.`)
+        : pickText(locale, '远程作答缺少 API 地址或密钥。', 'Remote benchmark requires a base URL and API key.');
+    const summary = summarizeAntiDegradationSessions({ ...plan, sessions: [] });
+    summary.execution = { ...execution, error };
+    summary.degradationFlags.unshift(error);
+    return { summary, usages: [] };
   }
-
-  const totalSessions = Math.max(1, Math.min(10, Math.round(opts.rounds ?? defaultRoundsForPreset(preset))));
+  const benchmark: BenchmarkTarget = opts.harness ? { mode: 'local' } : {
+    mode: 'remote', baseUrl: opts.baseUrl!, apiKey: opts.apiKey!, extraHeaders: opts.extraHeaders,
+  };
+  const fixed = opts.questionMode === 'variant' ? undefined : buildTaskSpecsForSession(locale, 1, '', preset);
   const concurrency = Math.max(1, Math.min(8, Math.round(opts.concurrency ?? 4)));
   const sessionIntervalMs = opts.sessionIntervalMs ?? 200;
 
@@ -690,136 +500,64 @@ export async function runAntiDegradationSuite(opts: RunAntiDegradationOptions): 
 
     const sessionId = `deg-s${sIdx}-${randomBytes(4).toString('hex')}`;
     const sessionStart = performance.now();
-    const specs = buildTaskSpecsForSession(locale, sIdx, sessionId, preset);
+    const specs = fixed ?? buildTaskSpecsForSession(locale, sIdx, sessionId, preset);
     const sessionObservedModels = new Set<string>();
 
-    const rawResults = await runWithConcurrency(specs, concurrency, opts.signal, async (spec) => {
-      const taskTimeoutMs = Math.max(opts.timeoutMs ?? 120_000, spec.recommendedTimeoutMs ?? 120_000);
-      let res = opts.harness
-        ? await executeHarnessPrompt({
-            harness: opts.harness,
-            binaryPath: opts.harnessBinaryPath,
-            model: opts.model,
-            prompt: spec.prompt,
-            effort: spec.enableReasoning ? 'medium' : undefined,
-            timeoutMs: taskTimeoutMs,
-            signal: opts.signal,
-          })
-        : await (() => {
-            const { headers, body } = buildTextRequest(opts.format, opts.model, spec.prompt, spec.maxTokens, spec.enableReasoning);
-            return executeInstrumentedRequest({
-              method: 'POST',
-              url,
-              format: opts.format,
-              headers: { ...authHeaders, ...headers },
-              body,
-              apiKeyToRedact: opts.apiKey,
-              timeoutMs: taskTimeoutMs,
-              signal: opts.signal,
-            });
-          })();
-
-      // If reasoning param caused HTTP 400 on a non-reasoning model, cleanly retry without reasoning param
-      if (!isHarness && !res.ok && res.httpStatus === 400 && spec.enableReasoning) {
-        const { headers, body } = buildTextRequest(opts.format, opts.model, spec.prompt, spec.maxTokens, false);
-        res = await executeInstrumentedRequest({
-          method: 'POST',
-          url,
-          format: opts.format,
-          headers: { ...authHeaders, ...headers },
-          body,
-          apiKeyToRedact: opts.apiKey,
-          timeoutMs: taskTimeoutMs,
-          signal: opts.signal,
-        });
-      }
-
-      usages.push({ success: res.ok, usage: res.usage });
+    const sessionTasks = await runWithConcurrency(specs, concurrency, opts.signal, async (spec, signal) => {
+      // One official client invocation per group. The client owns the conversation and any retries.
+      const res = await executeHarnessPrompt({
+        harness, binaryPath: binary, benchmark, model: opts.model, signal,
+        prompt: fixed ? `[Independent Audit Session: ${sessionId}]\n${spec.prompt}` : spec.prompt,
+        effort: benchmarkEffort,
+        timeoutMs: opts.timeoutMs ?? spec.recommendedTimeoutMs ?? 180_000,
+        idleTimeoutMs: spec.idleTimeoutMs ?? 120_000,
+      });
+      const attempt = generationAttempt(res);
+      const { outcome, latencyMs } = attempt;
+      usages.push({ success: outcome === 'completed', usage: res.usage });
       if (res.provenance.reportedModel) sessionObservedModels.add(res.provenance.reportedModel);
 
-      let taskResult: AntiDegradationTaskResult;
-      if (!res.ok) {
-        taskResult = {
-          id: spec.id,
-          name: spec.name,
-          category: spec.category,
-          pillar: spec.pillar,
-          pillarLabel: spec.pillarLabel,
-          sourceBenchmark: spec.sourceBenchmark,
-          weight: spec.weight,
-          isGuardTask: spec.isGuardTask,
-          questionCount: spec.questionCount,
-          sessionIndex: sIdx,
-          sessionId,
-          variantId: spec.variantId,
-          passed: false,
-          score: 0,
-          latencyMs: res.timing.totalMs,
-          ttftMs: res.timing.ttftMs,
-          reasoningObserved: false,
-          reportedModel: res.provenance.reportedModel,
-          usage: res.usage,
-          assertions: [
-            { name: 'http_ok', passed: false, severity: 'assertion', expected: '200', actual: String(res.httpStatus), message: res.error },
-          ],
-          error: res.error,
-        };
-      } else {
-        const graded = spec.evaluate(res.text);
-        const truncatedEmpty = !res.text.trim() && (res.finishReason === 'max_tokens' || res.finishReason === 'length');
-        const passed = graded.passed ?? graded.score >= 80;
-        taskResult = {
-          id: spec.id,
-          name: spec.name,
-          category: spec.category,
-          pillar: spec.pillar,
-          pillarLabel: spec.pillarLabel,
-          sourceBenchmark: spec.sourceBenchmark,
-          weight: spec.weight,
-          isGuardTask: spec.isGuardTask,
-          questionCount: spec.questionCount,
-          sessionIndex: sIdx,
-          sessionId,
-          variantId: spec.variantId,
-          passed,
-          score: graded.score,
-          latencyMs: res.timing.totalMs,
-          ttftMs: res.timing.ttftMs,
-          reasoningObserved: Boolean(res.reasoningText.length > 0 || res.usage.reasoningTokens > 0),
-          reportedModel: res.provenance.reportedModel,
-          usage: res.usage,
-          assertions: graded.assertions,
-          diagnostic: truncatedEmpty
-            ? pickText(
-                locale,
-                `输出被 max_tokens(${spec.maxTokens}) 截断，思考消耗 ${res.usage.reasoningTokens} tok 后无剩余正文预算。`,
-                `Output truncated at max_tokens(${spec.maxTokens}) after consuming ${res.usage.reasoningTokens} reasoning tokens.`,
-              )
-            : graded.diagnostic,
-          responseExcerpt: res.text.slice(0, 500),
-        };
-      }
-
+      const graded = outcome === 'completed' ? spec.evaluate(res.text) : undefined;
+      const formatError = graded?.assertions.some(a => !a.passed && /^(valid_json|solve_function_present)/.test(a.name));
+      const explanation = {
+        completed: graded?.diagnostic,
+        truncated: pickText(locale, '输出额度耗尽，未取得完整答案。', 'Output budget exhausted before a complete answer.'),
+        unavailable: pickText(locale, '模型或接口不可用。', 'Model or endpoint unavailable.'),
+        timeout: res.errorCategory !== 'timeout' ? pickText(locale, '上游网关超时。', 'Gateway timeout.')
+          : res.error?.includes('idle timeout')
+            ? pickText(locale, '已开始回答，但中途长时间没有新输出。', 'No further output after the response started.')
+            : pickText(locale, '等待首次有效输出超时。', 'Timed out waiting for first output.'),
+        service_error: pickText(locale, '请求失败，未取得答案。', 'Request failed.'),
+        incomplete: pickText(locale, '未收到完整的回答。', 'No complete answer received.'),
+        aborted: pickText(locale, '已取消。', 'Cancelled.'),
+        refusal: pickText(locale, '请求被拒绝。', 'Request refused.'),
+      }[outcome];
+      const taskResult: AntiDegradationTaskResult = {
+        id: spec.id, name: spec.name, category: spec.category, pillar: spec.pillar, pillarLabel: spec.pillarLabel,
+        sourceBenchmark: spec.sourceBenchmark, weight: spec.weight, isGuardTask: spec.isGuardTask,
+        questionCount: spec.questionCount, sessionIndex: sIdx, sessionId, variantId: spec.variantId,
+        outcome: formatError ? 'format_error' : outcome, attempts: [attempt],
+        passed: graded ? (graded.passed ?? graded.score >= 80) : false,
+        score: graded?.score ?? null, latencyMs, ttftMs: res.timing.ttftMs,
+        reasoningObserved: Boolean(res.reasoningText || res.usage.reasoningTokens),
+        reportedModel: res.provenance.reportedModel, usage: res.usage, assertions: graded?.assertions ?? [],
+        diagnostic: formatError ? pickText(locale, '答案格式不符合要求。', 'Invalid answer format.') : explanation,
+        responseExcerpt: res.text.slice(0, 500), error: res.error,
+      };
       opts.onTaskComplete?.(taskResult, { sessionIndex: sIdx, totalSessions });
       return taskResult;
     });
 
-    const sessionTasks = rawResults.filter((r): r is AntiDegradationTaskResult => Boolean(r));
     if (sessionTasks.length > 0) {
-      const sScore = computeWeightedScore(sessionTasks);
-      const sPassed = sessionTasks.filter((t) => t.passed).length;
-      const guardTasks = sessionTasks.filter((t) => t.isGuardTask);
-      const guardMean =
-        guardTasks.length > 0
-          ? Math.round(guardTasks.reduce((acc, t) => acc + t.score, 0) / guardTasks.length)
-          : sScore;
-      const degraded = sScore < 42 || (guardTasks.length > 0 && guardMean < 65);
+      const valid = sessionTasks.filter(scored);
+      const sScore = valid.length === specs.length ? computeWeightedScore(valid) : null;
+      const sPassed = valid.filter(t => t.passed).length;
+      const guardTasks = valid.filter(t => t.isGuardTask);
+      const guardMean = guardTasks.length ? Math.round(guardTasks.reduce((acc,t) => acc + t.score, 0) / guardTasks.length) : null;
       const degradationReasons: string[] = [];
-      if (sScore < 42) degradationReasons.push(`weighted_score=${sScore}/100 (<42)`);
-      if (guardTasks.length > 0 && guardMean < 65) {
-        const missedGuards = guardTasks.filter((t) => t.score < 70).map((t) => `${t.id}:${t.score}`);
-        degradationReasons.push(`guard_mean=${guardMean}/100 (<65)${missedGuards.length ? ` [${missedGuards.join(', ')}]` : ''}`);
-      }
+      if (sScore !== null && sScore < 42) degradationReasons.push(`weighted_score=${sScore}/100 (<42)`);
+      if (sScore !== null && guardMean !== null && guardMean < 65) degradationReasons.push(`guard_mean=${guardMean}/100 (<65)`);
+      const degraded = degradationReasons.length > 0;
 
       sessions.push({
         sessionIndex: sIdx,
@@ -837,14 +575,10 @@ export async function runAntiDegradationSuite(opts: RunAntiDegradationOptions): 
     }
   }
 
-  return {
-    summary: summarizeAntiDegradationSessions({
-      locale,
-      protocolUsed: opts.format,
-      presetUsed: preset,
-      suiteName: suiteNameForPreset(preset, locale),
-      sessions,
-    }),
-    usages,
-  };
+  const summary = summarizeAntiDegradationSessions({
+    ...plan, sessions,
+    questionIdsByTask: fixed && new Map(fixed.map(task => [task.id, task.questionIds ?? []])),
+  });
+  summary.execution = execution;
+  return { summary, usages };
 }

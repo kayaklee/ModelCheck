@@ -1,7 +1,7 @@
 {
   "schema": "robust-number-fingerprint-bank",
-  "built_at": "2026-12-18T17:45:14.810Z",
-  "reference_sha256": "626da27718236374cb8cc9a77e3643d34cd57160704c8a56e18651be64199c5a",
+  "built_at": "2026-12-22T07:32:45.044Z",
+  "reference_sha256": "d3d749df723de233549c136d1d7457de48daa812f30bc11455bb82a231a8dba5",
   "models": [
     {
       "id": "claude-haiku-4.5",
@@ -674,6 +674,46 @@
       "family_name": "Gemini",
       "response_count": 144,
       "valid_number_count": 42332
+    },
+    {
+      "id": "claude-opus-5.6",
+      "display_name": "claude-opus-5.6",
+      "family": "claude",
+      "family_name": "Claude",
+      "response_count": 36,
+      "valid_number_count": 10582
+    },
+    {
+      "id": "claude-sonnet-5.6",
+      "display_name": "claude-sonnet-5.6",
+      "family": "claude",
+      "family_name": "Claude",
+      "response_count": 36,
+      "valid_number_count": 10439
+    },
+    {
+      "id": "mistral-5-flash",
+      "display_name": "mistral-5-flash",
+      "family": "mistral",
+      "family_name": "Mistral",
+      "response_count": 36,
+      "valid_number_count": 10544
+    },
+    {
+      "id": "mistral-5-nano",
+      "display_name": "mistral-5-nano",
+      "family": "mistral",
+      "family_name": "Mistral",
+      "response_count": 36,
+      "valid_number_count": 10584
+    },
+    {
+      "id": "kimi-k3.2-flash",
+      "display_name": "kimi-k3.2-flash",
+      "family": "kimi",
+      "family_name": "Kimi",
+      "response_count": 72,
+      "valid_number_count": 20823
     }
   ]
 }

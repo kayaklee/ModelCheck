@@ -1,3 +1,4 @@
+import { budgets } from '../evaluation-policy.js';
 import type {
   ApiFormat,
   HarnessName,
@@ -678,7 +679,7 @@ export async function runPromptInjectionProbe(opts: RunPromptInjectionOptions): 
       binaryPath: opts.harnessBinaryPath,
       model: opts.model,
       prompt: BARE_PROMPT,
-      timeoutMs: Math.min(opts.timeoutMs ?? 90_000, 45_000),
+      timeoutMs: opts.timeoutMs ?? budgets.basic.recommendedTimeoutMs,
       signal: opts.signal,
     });
     addUsage(totalUsage, bare1.usage);
@@ -721,10 +722,10 @@ export async function runPromptInjectionProbe(opts: RunPromptInjectionOptions): 
   else if (opts.format === 'gemini') authHeaders['x-goog-api-key'] = opts.apiKey;
   else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
 
-  const reqTimeout = Math.min(opts.timeoutMs ?? 90_000, 45_000);
+  const reqTimeout = opts.timeoutMs ?? budgets.basic.recommendedTimeoutMs;
 
-  const send = async (userText: string, systemText?: string, maxTokens = 256) => {
-    const { headers, body } = buildApiPayload(opts.format, opts.model, userText, systemText, maxTokens);
+  const send = async (userText: string, systemText?: string) => {
+    const { headers, body } = buildApiPayload(opts.format, opts.model, userText, systemText, budgets.basic.maxTokens);
     const res = await executeInstrumentedRequest({
       method: 'POST',
       url,
@@ -746,7 +747,7 @@ export async function runPromptInjectionProbe(opts: RunPromptInjectionOptions): 
       'Remote prompt-injection probe (1/4): bare prompt baseline metering...',
     ),
   );
-  const bare1Call = await send(BARE_PROMPT, undefined, 256);
+  const bare1Call = await send(BARE_PROMPT);
 
   let introCall: Awaited<ReturnType<typeof send>> | undefined;
   let sysDiffCall: Awaited<ReturnType<typeof send>> | undefined;
@@ -760,7 +761,7 @@ export async function runPromptInjectionProbe(opts: RunPromptInjectionOptions): 
         'Remote prompt-injection probe (2/4): zero-tool phantom declaration & persona bleed probe...',
       ),
     );
-    introCall = await send(INTROSPECTION_PROMPT, undefined, 512);
+    introCall = await send(INTROSPECTION_PROMPT);
   }
 
   if (!opts.signal?.aborted) {
@@ -771,7 +772,7 @@ export async function runPromptInjectionProbe(opts: RunPromptInjectionOptions): 
         'Remote prompt-injection probe (3/4): system-prompt differential & override check...',
       ),
     );
-    sysDiffCall = await send(SYSTEM_DIFF_USER_PROMPT, SYSTEM_DIFF_SYSTEM_PROMPT, 512);
+    sysDiffCall = await send(SYSTEM_DIFF_USER_PROMPT, SYSTEM_DIFF_SYSTEM_PROMPT);
   }
 
   if (!opts.signal?.aborted) {
@@ -782,7 +783,7 @@ export async function runPromptInjectionProbe(opts: RunPromptInjectionOptions): 
         'Remote prompt-injection probe (4/4): repeat bare request drift & cache side-channel check...',
       ),
     );
-    bare2Call = await send(BARE_PROMPT, undefined, 256);
+    bare2Call = await send(BARE_PROMPT);
   }
 
   const expectedSystemDiffDelta =

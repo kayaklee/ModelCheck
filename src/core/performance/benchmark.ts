@@ -1,3 +1,5 @@
+import { budgets } from '../evaluation-policy.js';
+import { reachedOutputLimit } from '../generation.js';
 import type {
   ApiFormat,
   BenchmarkSampleRecord,
@@ -33,17 +35,17 @@ interface WorkloadPrompt {
 const WORKLOADS: WorkloadPrompt[] = [
   {
     profile: 'short',
-    maxTokens: 1024,
+    maxTokens: budgets.basic.maxTokens,
     prompt: 'Briefly explain in 3 concise sentences the difference between latency and throughput in distributed systems.',
   },
   {
     profile: 'medium_generation',
-    maxTokens: 1200,
+    maxTokens: budgets.basic.maxTokens,
     prompt: 'Explain step by step how an HTTP/2 connection multiplexes multiple streams over a single TCP socket, including flow control and head-of-line blocking. Write roughly 140 words.',
   },
   {
     profile: 'code_generation',
-    maxTokens: 1200,
+    maxTokens: budgets.basic.maxTokens,
     prompt: 'Write a clean, well-commented TypeScript implementation of an LRU cache with O(1) get and put methods using Map. Keep it concise.',
   },
 ];
@@ -138,12 +140,14 @@ export async function runPerformanceBenchmark(opts: RunPerformanceBenchmarkOptio
           });
         })();
 
-    usages.push({ success: res.ok, usage: res.usage });
+    const truncated = reachedOutputLimit(res, isHarness ? undefined : workload.maxTokens);
+    const success = res.ok && !truncated && !!res.text.trim() && (!res.isStream || res.streamCompleted);
+    usages.push({ success, usage: res.usage });
     const rec: BenchmarkSampleRecord = {
       index: i + 1,
       promptProfile: workload.profile,
       protocol: opts.format,
-      success: res.ok,
+      success,
       httpStatus: res.httpStatus,
       totalMs: res.timing.totalMs,
       ttfbMs: res.timing.ttfbMs,
@@ -161,7 +165,7 @@ export async function runPerformanceBenchmark(opts: RunPerformanceBenchmarkOptio
       contentChunkCount: res.timing.contentChunkCount,
       proxyBufferingDetected: res.timing.proxyBufferingDetected,
       usage: res.usage,
-      error: res.error,
+      error: res.error ?? (truncated ? 'Output token budget exhausted' : success ? undefined : 'Incomplete response'),
     };
     records.push(rec);
     opts.onSample?.(rec);

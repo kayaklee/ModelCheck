@@ -1,5 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { runFullAudit } from '../src/core/auditor.js';
 import { AuditStorage } from '../src/core/storage.js';
 import { formatHtmlReport, formatMarkdownReport, formatTerminalReport } from '../src/core/reporters.js';
@@ -32,7 +35,22 @@ function sleep(ms: number) {
 let baseUrl = '';
 let server: ReturnType<typeof createServer>;
 
+const fixture = mkdtempSync(join(tmpdir(), 'mc-mock-cli-'));
 beforeAll(async () => {
+  const binary = join(fixture, 'claude');
+  writeFileSync(binary, `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (!args.includes('--bare') || args[args.indexOf('--effort') + 1] !== 'medium') process.exit(2);
+const prompt = require('node:fs').readFileSync(0, 'utf8');
+fetch(process.env.ANTHROPIC_BASE_URL + '/v1/messages', {
+  method: 'POST', headers: { 'x-api-key': process.env.ANTHROPIC_API_KEY, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ model: args[args.indexOf('--model') + 1], max_tokens: 32768,
+    messages: [{ role: 'user', content: prompt }] }),
+}).then(r => r.json()).then(b => console.log(JSON.stringify({
+  type:'result', result:b.content[0].text, usage:b.usage, stop_reason:b.stop_reason,
+})));
+`, { mode: 0o700 });
+  vi.stubEnv('MODEL_CHECK_CLAUDE_BIN', binary);
   server = createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const path = url.pathname;
@@ -168,6 +186,7 @@ beforeAll(async () => {
       }
       if (promptStr.includes('executiveSummary') && promptStr.includes('overallRisk')) {
         return JSON.stringify({
+          summaryPoints: ['The Chat endpoint dropped the test image.'],
           executiveSummary: 'Mock audited-model diagnosis: Anthropic native surface works cleanly, while OpenAI Chat silently drops image attachments.',
           overallRisk: 'high',
           issues: [
@@ -415,6 +434,8 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  vi.unstubAllEnvs();
+  rmSync(fixture, {recursive:true, force:true});
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
@@ -482,6 +503,8 @@ describe('End-to-end mock gateway audit, proxy buffering detection, storage, and
     expect(m.authenticity?.forensics.signatureIntegrityStatus).toBe('pass');
 
     // Verify Multi-Session Anti-Degradation deterministic grading hit 100/100 across 2 independent sessions (Fast-6)
+    expect(m.authenticity?.antiDegradation?.execution).toEqual({mode:'remote', harness:'claude', effort:'medium'});
+    expect(m.authenticity?.antiDegradation?.protocolUsed).toBe('anthropic');
     expect(m.authenticity?.antiDegradation?.overallScore).toBe(100);
     expect(m.authenticity?.antiDegradation?.presetUsed).toBe('quick');
     expect(m.authenticity?.antiDegradation?.capabilityTier).toBe('frontier');
@@ -505,6 +528,12 @@ describe('End-to-end mock gateway audit, proxy buffering detection, storage, and
     expect(report.diagnosis?.source).toBe('audited_model');
     expect(report.diagnosis?.analyzerModel).toBe('claude-sonnet-5');
     expect(report.diagnosis?.issues.length).toBeGreaterThan(0);
+    expect(report.diagnosis?.summaryPoints).toEqual(['The Chat endpoint dropped the test image.']);
+    expect(report.totalUsage.byModule.diagnosis.requests).toBe(1);
+    expect(m.authenticity?.fingerprintSummary?.plannedRounds).toBe(3);
+    expect(m.authenticity?.antiDegradation?.taskAggregates[0].roundScores).toEqual([100, 100]);
+    const scores = m.authenticity!.antiDegradation!.benchmarkComparison!.anchors.map(a => a.score);
+    expect(scores).toEqual([...scores].sort((a, b) => a - b));
 
     // Verify Streaming Performance TTFT & TPOT & non-buffering
     expect(m.performance?.successCount).toBe(2);
@@ -556,7 +585,7 @@ describe('End-to-end mock gateway audit, proxy buffering detection, storage, and
     expect(term).toContain('gpt-6.3-astra');
     expect(md).toContain('经验参考模型对标');
     expect(md).toContain('claude-opus-5.5');
-    expect(html).toContain('deg-hero');
+    expect(html).toContain('mc-panel');
     expect(html).toContain('gpt-6.3-astra');
     expect(html).toContain('claude-sonnet-5');
     expect(html).toContain('mc-report-data');

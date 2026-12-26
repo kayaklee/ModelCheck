@@ -206,6 +206,72 @@ process.exit(1);
     expect(agyPre.error).toContain('AGY CLI');
   });
 
+  it('allows continued CLI progress past the first deadline but expires on repeated snapshots', async () => {
+    const binaryPath = writeExecutable(makeTempDir(), 'codex', `#!/usr/bin/env node
+const emit = (text) => console.log(JSON.stringify({type:'item.updated', item:{id:'m', type:'agent_message', text}}));
+let n = 0;
+const timer = setInterval(() => {
+  n++;
+  emit(process.argv.includes('stuck') ? 'a' : 'a'.repeat(n));
+  if (n === 10) {
+    clearInterval(timer);
+    console.log(JSON.stringify({type:'turn.completed'}));
+  }
+}, 80);`);
+    const settings = {harness:'codex' as const, binaryPath, prompt:'test', timeoutMs:600, idleTimeoutMs:350};
+    const healthy = await executeHarnessPrompt({...settings, model:'healthy'});
+    expect(healthy.ok).toBe(true);
+    expect(healthy.text).toBe('aaaaaaaaaa');
+    const stuck = await executeHarnessPrompt({...settings, model:'stuck'});
+    expect(stuck.errorCategory).toBe('timeout');
+    expect(stuck.error).toMatch(/idle timeout/);
+  });
+
+  it('accepts a Codex reconnect only on a completed turn with a clean exit', async () => {
+    const binaryPath = writeExecutable(makeTempDir(), 'codex', `#!/usr/bin/env node
+const mode = process.argv[process.argv.indexOf('-m') + 1];
+const emit = event => console.log(JSON.stringify(event));
+emit({type:'error', message:'Reconnecting... 1/5 (stream disconnected before completion)'});
+emit({type:'error', error:{message:'Reconnecting... 2/5 (IO error)'}});
+emit({type:'item.completed', item:{type:'agent_message', id:'m', text:'answer'}});
+if (mode === 'fatal') emit({type:'error', message:'Unauthorized'});
+if (mode === 'failed') emit({type:'turn.failed', error:{message:'Rate limit'}});
+else if (mode !== 'partial') emit({type:'turn.completed', usage:{output_tokens:3}});
+if (mode === 'exit') process.exitCode = 1;
+`);
+    const run = (model: string) => executeHarnessPrompt({ harness: 'codex', model, binaryPath, prompt: 'test' });
+    const recovered = await run('recovered');
+    expect(recovered).toMatchObject({ ok: true, text: 'answer', finishReason: 'stop', usage: { outputTokens: 3 } });
+    expect(recovered.error).toBeUndefined();
+    expect(recovered.sseEventTypes).toContain('error');
+    expect(await run('partial')).toMatchObject({ ok: false, errorCategory: 'network' });
+    expect(await run('failed')).toMatchObject({ ok: false, errorCategory: 'http_429' });
+    expect(await run('fatal')).toMatchObject({ ok: false, error: 'Unauthorized' });
+    expect(await run('exit')).toMatchObject({ ok: false, error: expect.stringContaining('exited with code 1') });
+  });
+
+  it('keeps a Claude request alive when only cumulative thinking tokens increase', async () => {
+    const binaryPath = writeExecutable(makeTempDir(), 'claude', `#!/usr/bin/env node
+const emit = event => console.log(JSON.stringify({type:'stream_event', event}));
+emit({type:'message_start', message:{usage:{output_tokens:1}}});
+let count = 0;
+const timer = setInterval(() => {
+  count++;
+  emit({type:'message_delta', usage:{output_tokens:1, output_tokens_details:{thinking_tokens:count * 100}}});
+  if (count === 12) {
+    clearInterval(timer);
+    console.log(JSON.stringify({type:'result', result:'answer'}));
+  }
+}, 100);
+`);
+    const response = await executeHarnessPrompt({
+      harness: 'claude', binaryPath, prompt: 'test', timeoutMs: 1000, idleTimeoutMs: 400,
+    });
+    expect(response).toMatchObject({ ok: true, text: 'answer', usage: { reasoningTokens: 1200 } });
+    expect(response.timing.ttftMs).toBeGreaterThan(1000);
+    expect(response.timing.contentChunkCount).toBe(1);
+  });
+
   it('runs full local harness audit end-to-end with authenticated mock claude CLI and generates bilingual & print-mode HTML', async () => {
     const dir = makeTempDir();
     const fakeClaude = writeExecutable(

@@ -2,6 +2,7 @@ import type {
   AuditConfig,
   AuditProgressEvent,
   AuditReport,
+  DiscoveredModel,
   HarnessInstallStatus,
   HarnessName,
   HarnessPreflightResult,
@@ -40,17 +41,50 @@ export async function apiPreflightHarness(
 
 export async function apiDiscoverModels(
   params:
-    | { baseUrl: string; apiKey: string; harness?: undefined; locale?: ReportLocale | 'auto' }
+    | { baseUrl: string; apiKey: string; probeProtocols?: boolean; modelConcurrency?: number; harness?: undefined; locale?: ReportLocale | 'auto' }
     | { harness: HarnessName; baseUrl?: undefined; apiKey?: undefined; locale?: ReportLocale | 'auto' },
+  signal?: AbortSignal,
+  onProgress?: (completed: number, total: number) => void,
 ): Promise<ModelDiscoveryResult & { preflight?: HarnessPreflightResult }> {
   const res = await fetch('/api/discover', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Accept: onProgress ? 'application/x-ndjson' : 'application/json' },
     body: JSON.stringify(params),
+    signal,
   });
+  if (res.body && res.headers.get('content-type')?.includes('application/x-ndjson')) {
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let pending = '';
+    try {
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error('协议探测连接已中断，请重试。');
+        const lines = (pending + value).split('\n');
+        pending = lines.pop()!;
+        for (const line of lines) {
+          const event = JSON.parse(line);
+          if (event.error) throw new Error(event.error);
+          if (event.result) return event.result;
+          onProgress?.(event.completed, event.total);
+        }
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  }
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
   return data;
+}
+
+export function downloadModelList(models: DiscoveredModel[], withProtocols: boolean): void {
+  const rows = models.map(({ id, supportedProtocols }) => withProtocols ? { id, supportedProtocols } : id);
+  const file = new Blob([JSON.stringify(rows, null, 2)], { type: 'application/json' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(file);
+  link.download = withProtocols ? 'model-protocols.json' : 'models.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 0);
 }
 
 export async function apiStartAudit(config: AuditConfig): Promise<{ id: string; status: string }> {

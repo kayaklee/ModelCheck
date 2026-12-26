@@ -1,5 +1,12 @@
-import type { AuditReport, AuthenticityVerdict, ModelAuditReport, ProbeStatus, StabilityVerdict } from './types.js';
+import type { AntiDegradationSummary, AuditReport, AuthenticityVerdict, ModelAuditReport, ProbeStatus, StabilityVerdict } from './types.js';
 import { formatInteractiveHtmlReport, type HtmlReportOptions } from './html-reporter.js';
+
+function executionLabel(d: AntiDegradationSummary) {
+  const e = d.execution;
+  if (!e) return '';
+  if (e.error) return e.error;
+  return [e.mode === 'local' ? '本地登录' : '远程 API', e.harness, d.protocolUsed, e.effort].join(' · ');
+}
 
 const ANSI = {
   reset: '\x1b[0m',
@@ -68,6 +75,9 @@ export function formatTerminalReport(report: AuditReport): string {
   lines.push(`  Run ID    : ${report.id}`);
   lines.push(`  Base URL  : ${report.baseUrl}`);
   lines.push(`  Preset    : ${report.preset}  |  Duration: ${(report.durationMs / 1000).toFixed(2)}s  |  Status: ${report.status}`);
+  if (report.models.length > 1 && report.modelConcurrency) {
+    lines.push(`  Model concurrency limit  ${report.modelConcurrency}`);
+  }
   lines.push(
     `  Usage     : ${report.totalUsage.totalTokens.toLocaleString()} tokens (in=${report.totalUsage.inputTokens.toLocaleString()}, out=${report.totalUsage.outputTokens.toLocaleString()}, reasoning=${report.totalUsage.reasoningTokens.toLocaleString()}, cacheRead=${report.totalUsage.cacheReadTokens.toLocaleString()})`,
   );
@@ -88,6 +98,7 @@ export function formatTerminalReport(report: AuditReport): string {
     lines.push(hr);
     lines.push(`${ANSI.bold}${ANSI.cyan}0. AI 问题诊断概要 (Diagnostic Analysis · ${srcTxt} · Risk=${d.overallRisk.toUpperCase()})${ANSI.reset}`);
     lines.push(`   ${d.executiveSummary}`);
+    for (const point of d.summaryPoints ?? []) lines.push(`   • ${point}`);
     if (d.issues.length > 0) {
       lines.push('');
       for (const iss of d.issues) {
@@ -176,9 +187,13 @@ export function formatTerminalReport(report: AuditReport): string {
       lines.push(`      综合判定 : ${vColor}${ANSI.bold}${VERDICT_LABEL[a.overallVerdict]}${ANSI.reset} (可信指数 ${a.confidenceScore}/100)`);
       lines.push(`      总结     : ${a.summary}`);
 
+      if (a.fingerprintSummary) {
+        const f = a.fingerprintSummary;
+        lines.push(`      指纹各轮一致票数  : Dubias ${f.dubiasVotes}/${f.plannedRounds} · ModelTrace ${f.modelTraceVotes}/${f.plannedRounds}`);
+      }
       if (a.dubias) {
         lines.push(
-          `      Dubias 84模型指纹 : Top-1=${a.dubias.predictionName || '-'} (${fmtPct(a.dubias.probability)}), 期望=${a.dubias.expectedCategory ?? '未收录'}, 判定=${a.dubias.expectedMatch}`,
+          `      Dubias ${a.dubias.bankModelCount}模型指纹 : Top-1=${a.dubias.predictionName || '-'} (${fmtPct(a.dubias.probability)}), 期望=${a.dubias.expectedCategory ?? '未收录'}, 判定=${a.dubias.expectedMatch}`,
         );
         const top3 = a.dubias.topCandidates
           .slice(0, 4)
@@ -222,10 +237,11 @@ export function formatTerminalReport(report: AuditReport): string {
         const suiteInfo = d.suiteName ? ` [${d.suiteName}]` : '';
         const tierInfo = d.capabilityTier ? ` | 档位=${d.capabilityTier.toUpperCase()}` : '';
         const probStr =
-          sCount > 1
-            ? ` | 独立 Session=${sCount} 轮, 降智概率=${d.degradationProbabilityPct}% (95% CI ${d.sessionDegradationCi95[0]}%–${d.sessionDegradationCi95[1]}%, 任务失效率 ${d.taskDegradationRatePct}%)${d.intermittentDegradationDetected ? ` ${ANSI.red}[间歇性降智!]${ANSI.reset}` : ''}`
+          sCount > 1 && d.degradationProbabilityPct !== null
+            ? ` | 独立 Session=${sCount} 轮, 未达标轮次占比=${d.degradationProbabilityPct}% (95% CI ${d.sessionDegradationCi95[0]}%–${d.sessionDegradationCi95[1]}%, 任务失效率 ${d.taskDegradationRatePct}%)${d.intermittentDegradationDetected ? ` ${ANSI.red}[间歇性降智!]${ANSI.reset}` : ''}`
             : '';
-        lines.push(`      权威能力与防降智  : ${d.overallScore}/100 (通过 ${d.passedCount}/${d.totalCount})${tierInfo}${suiteInfo}${probStr}`);
+        lines.push(`      权威能力与防降智  : ${d.overallScore === null ? '样本不足' : d.overallScore + '/100'} (可判分 ${d.validCount ?? d.totalCount}/${d.plannedCount ?? d.totalCount}，通过 ${d.passedCount})${tierInfo}${suiteInfo}${probStr}`);
+        if (d.execution) lines.push(`      作答方式          ${executionLabel(d)}`);
         if (d.benchmarkComparison) {
           lines.push(`      经验模型对标      : ${ANSI.cyan}${d.benchmarkComparison.positionSummary}${ANSI.reset}`);
           const refLadder = d.benchmarkComparison.anchors
@@ -242,7 +258,7 @@ export function formatTerminalReport(report: AuditReport): string {
         }
         if (d.sessions?.length > 1) {
           const sSummary = d.sessions
-            .map((s) => `S${s.sessionIndex}:${s.score}${s.degraded ? '(!)' : ''}(${s.passedCount}/${s.totalCount})`)
+            .map((s) => `S${s.sessionIndex}:${s.score ?? '—'}${s.degraded ? '(!)' : ''}(${s.passedCount}/${s.totalCount})`)
             .join(' | ');
           lines.push(`      独立 Session 得分 : ${sSummary}`);
         }
@@ -250,7 +266,7 @@ export function formatTerminalReport(report: AuditReport): string {
           const sTag = task.sessionIndex ? `[S${task.sessionIndex}] ` : '';
           const srcTag = task.sourceBenchmark ? ` [${task.sourceBenchmark}]` : '';
           lines.push(
-            `        - [${task.passed ? `${ANSI.green}PASS${ANSI.reset}` : `${ANSI.red}FAIL${ANSI.reset}`}] ${sTag}${task.name}${srcTag}: ${task.score}/100 (${task.latencyMs}ms${task.reasoningObserved ? ', 含思考' : ''})`,
+            `        - [${task.score === null ? task.outcome : task.passed ? `${ANSI.green}PASS${ANSI.reset}` : `${ANSI.red}FAIL${ANSI.reset}`}] ${sTag}${task.name}${srcTag}: ${task.score === null ? '—' : task.score + '/100'} (${task.latencyMs}ms${task.reasoningObserved ? ', 含思考' : ''})`,
           );
         }
       }
@@ -385,6 +401,9 @@ export function formatMarkdownReport(report: AuditReport): string {
   md.push(`- **Run ID**: \`${report.id}\``);
   md.push(`- **Base URL**: \`${report.baseUrl}\``);
   md.push(`- **Preset**: \`${report.preset}\` · **Status**: \`${report.status}\` · **Duration**: ${(report.durationMs / 1000).toFixed(2)}s`);
+  if (report.models.length > 1 && report.modelConcurrency) {
+    md.push(`- **Model concurrency limit** ${report.modelConcurrency}`);
+  }
   md.push(
     `- **Total Usage**: ${report.totalUsage.totalTokens.toLocaleString()} tokens (Input ${report.totalUsage.inputTokens.toLocaleString()} / Output ${report.totalUsage.outputTokens.toLocaleString()} / Reasoning ${report.totalUsage.reasoningTokens.toLocaleString()} / Cache Read ${report.totalUsage.cacheReadTokens.toLocaleString()})`,
   );
@@ -398,6 +417,7 @@ export function formatMarkdownReport(report: AuditReport): string {
     md.push(`## 0. AI 问题诊断概要 (\`${d.source}\` · \`${d.analyzerModel}\` · Risk: \`${d.overallRisk.toUpperCase()}\`)`);
     md.push('');
     md.push(`> ${d.executiveSummary}`);
+    for (const point of d.summaryPoints ?? []) md.push(`- ${point}`);
     md.push('');
     if (d.modelHighlights?.length) {
       md.push(`| Model | Readiness | Recommended Protocol | Summary |`);
@@ -476,8 +496,13 @@ function formatModelMarkdown(m: ModelAuditReport): string[] {
     md.push('');
     md.push(`> ${a.summary}`);
     md.push('');
+    if (a.fingerprintSummary) {
+      const f = a.fingerprintSummary;
+      md.push(`- **指纹一致票数** Dubias ${f.dubiasVotes}/${f.plannedRounds} · ModelTrace ${f.modelTraceVotes}/${f.plannedRounds}`);
+      for (const r of f.rounds) md.push(`  - R${r.round} · ${r.acceptedCount}/3 · Dubias ${r.dubias?.predictionName ?? '—'} · ModelTrace ${r.modelTraceOpenSet?.acceptedModel ?? '—'}`);
+    }
     if (a.dubias) {
-      md.push(`- **Dubias 84 模型指纹**: Top-1 \`${a.dubias.prediction}\` (${fmtPct(a.dubias.probability)}), Expected \`${a.dubias.expectedCategory ?? 'unregistered'}\` -> \`${a.dubias.expectedMatch}\``);
+      md.push(`- **Dubias ${a.dubias.bankModelCount} 模型指纹**: Top-1 \`${a.dubias.prediction}\` (${fmtPct(a.dubias.probability)}), Expected \`${a.dubias.expectedCategory ?? 'unregistered'}\` -> \`${a.dubias.expectedMatch}\``);
       if (a.dubias.topCandidates.length > 0) {
         md.push('');
         md.push(`| Rank | Candidate Model | Family | Calibrated Prob | Score |`);
@@ -509,10 +534,13 @@ function formatModelMarkdown(m: ModelAuditReport): string[] {
       const sCount = d.sessionCount ?? 1;
       const tierStr = d.capabilityTier ? ` | **档位**: \`${d.capabilityTier}\`` : '';
       const suiteStr = d.suiteName ? ` | **套件**: ${d.suiteName}` : '';
-      md.push(
-        `- **权威能力分级与防降智评估**: **${d.overallScore}/100** (${d.passedCount}/${d.totalCount} passed)${tierStr}${suiteStr} | **独立 Session**: ${sCount} 轮 | **Session 降智概率**: **${d.degradationProbabilityPct ?? 0}%** (95% CI ${d.sessionDegradationCi95?.[0] ?? 0}%–${d.sessionDegradationCi95?.[1] ?? 0}%, 任务失效率 ${d.taskDegradationRatePct ?? 0}%)${d.intermittentDegradationDetected ? ' · 🚨 **检出间歇性降智**' : ''}`,
-      );
-      if (d.benchmarkComparison) {
+      const score = d.overallScore;
+      md.push(`- **能力评测** ${score === null ? '样本不足' : score + '/100'} · ${sCount} 轮 · 可判分 ${d.validCount ?? d.totalCount}/${d.plannedCount ?? d.totalCount} 组${tierStr}${suiteStr}`);
+      if (d.execution) md.push(`  - **作答方式** ${executionLabel(d)}`);
+      if (sCount > 1 && d.degradationProbabilityPct !== null) {
+        md.push(`  - 未达标轮次 ${d.degradedSessionCount}/${d.completeSessionCount ?? sCount}（${d.degradationProbabilityPct}%）`);
+      }
+      if (d.benchmarkComparison && score !== null) {
         const cmp = d.benchmarkComparison;
         md.push(`  - **经验参考模型对标** (${cmp.presetBasis} 实测标定): ${cmp.positionSummary}`);
         const closestSet = new Set(cmp.closestAnchors.map((c) => c.model));
@@ -522,18 +550,18 @@ function formatModelMarkdown(m: ModelAuditReport): string[] {
             score: ref.score,
             tier: ref.tier,
             note: closestSet.has(ref.model)
-              ? `最接近参考（Δ ${(d.overallScore - ref.score >= 0 ? '+' : '') + (Math.round((d.overallScore - ref.score) * 10) / 10)}）`
+              ? `最接近参考（Δ ${(score - ref.score >= 0 ? '+' : '') + (Math.round((score - ref.score) * 10) / 10)}）`
               : ref.note ?? '实机标定参考',
             isCurrent: false,
           })),
           {
             label: `★ ${m.model}（当前被测模型）`,
-            score: d.overallScore,
+            score,
             tier: d.capabilityTier ?? '-',
             note: '本次实测加权总分',
             isCurrent: true,
           },
-        ].sort((x, y) => y.score - x.score || (x.isCurrent ? -1 : 1));
+        ].sort((x, y) => x.score - y.score || (x.isCurrent ? -1 : 1));
         md.push('');
         md.push(`| 参考/被测模型 | 评分 (/100) | 档位 | 说明 |`);
         md.push(`| --- | ---: | :---: | --- |`);
@@ -551,7 +579,7 @@ function formatModelMarkdown(m: ModelAuditReport): string[] {
       }
       if (d.sessions?.length > 1) {
         md.push(
-          `  - 各轮得分: ${d.sessions.map((s) => `\`S${s.sessionIndex}\`: ${s.score}/100 (${s.passedCount}/${s.totalCount}${s.degraded ? ', 降智' : ''})`).join(' · ')}`,
+          `  - 各轮得分: ${d.sessions.map((s) => `\`S${s.sessionIndex}\`: ${s.score ?? '—'}/100 (${s.passedCount}/${s.totalCount}${s.degraded ? ', 降智' : ''})`).join(' · ')}`,
         );
       }
       md.push('');
@@ -559,7 +587,7 @@ function formatModelMarkdown(m: ModelAuditReport): string[] {
       md.push(`| :---: | --- | --- | ---: | :---: | ---: | :---: |`);
       for (const task of d.tasks) {
         md.push(
-          `| ${task.sessionIndex ? `S${task.sessionIndex}` : 'S1'} | ${task.name} | ${task.sourceBenchmark ?? '-'} | ${task.score}/100 | ${task.passed ? 'PASS' : 'FAIL'} | ${task.latencyMs} ms | ${task.reasoningObserved ? 'Yes' : 'No'} |`,
+          `| ${task.sessionIndex ? `S${task.sessionIndex}` : 'S1'} | ${task.name} | ${task.sourceBenchmark ?? '-'} | ${task.score === null ? '—' : task.score + '/100'} | ${task.score === null ? task.outcome : task.passed ? 'PASS' : 'FAIL'} | ${task.latencyMs} ms | ${task.reasoningObserved ? 'Yes' : 'No'} |`,
         );
       }
     }

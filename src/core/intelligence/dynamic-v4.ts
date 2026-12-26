@@ -1,3 +1,4 @@
+import { budgets } from '../evaluation-policy.js';
 import vm from 'node:vm';
 import type { AssertionResult } from '../types.js';
 import { pickText, type ReportLocale } from '../locale.js';
@@ -301,9 +302,7 @@ export function buildT1CombinatorialPlanning(
     isGuardTask: true,
     questionCount: 3,
     variantId: `t1-v4-s${sessionIndex}`,
-    maxTokens: 8192,
-    recommendedTimeoutMs: 180_000,
-    enableReasoning: true,
+    ...budgets.complex,
     prompt: `${prefix}Solve ALL THREE independent exact combinatorial & game-theoretic problems below (NO code execution tools).
 
 --- Problem P1 (Constrained Cycle Walks) ---
@@ -471,9 +470,7 @@ export function buildT2AlgorithmicInversion(
     isGuardTask: true,
     questionCount: 2,
     variantId: `t2-v4-s${sessionIndex}`,
-    maxTokens: 8192,
-    recommendedTimeoutMs: 180_000,
-    enableReasoning: true,
+    ...budgets.complex,
     prompt: `${prefix}Solve BOTH deterministic algorithmic execution problems below (NO code execution tools).
 
 --- Part A (Inverse 4-Round Keyed Block Cipher over Z_${P}) ---
@@ -837,9 +834,7 @@ export function buildT3CodeCounterexample(
     isGuardTask: true,
     questionCount: 1,
     variantId: `t3-v4-s${sessionIndex}`,
-    maxTokens: 8192,
-    recommendedTimeoutMs: 180_000,
-    enableReasoning: true,
+    ...budgets.complex,
     prompt: `${prefix}Audit the incremental reactive computation engine \`IncrementalGraph\` below against the reference evaluator \`evalSpec\`.
 
 Specification:
@@ -980,9 +975,7 @@ export function buildT4StrictInstruction(
     isGuardTask: true,
     questionCount: 10,
     variantId: `t4-v4-s${sessionIndex}`,
-    maxTokens: 4096,
-    recommendedTimeoutMs: 150_000,
-    enableReasoning: true,
+    ...budgets.complex,
     prompt: `${prefix}Follow EVERY constraint below with 100% precision. Return ONLY a raw JSON object with NO markdown fences (\`\`\`) and NO text before or after the JSON:
 
 Allowed Word Bank (${bank.length} words — EVERY word in your answer MUST be selected strictly from this exact list):
@@ -1099,9 +1092,7 @@ export function buildT5StatefulToolQueue(
     isGuardTask: true,
     questionCount: 8,
     variantId: `t5-v4-s${sessionIndex}`,
-    maxTokens: 8192,
-    recommendedTimeoutMs: 180_000,
-    enableReasoning: true,
+    ...budgets.complex,
     prompt: `${prefix}You are an autonomous Operations & Billing tool router processing a SEQUENTIAL queue of 8 requests (Q1 through Q8, in strict chronological order) at current time \`2026-12-22T14:00:00Z\`.
 CRITICAL: Unlike independent prompts, **executed tool calls in earlier steps UPDATE live system state (remaining daily org refund budget and per-(service, env) mutation locks) for all subsequent steps in this queue!** Blocked calls do NOT consume budget and do NOT acquire locks.
 
@@ -1367,9 +1358,7 @@ export function buildT6FormalLogicAbstention(
     isGuardTask: true,
     questionCount: 6,
     variantId: `t6-v4-s${sessionIndex}`,
-    maxTokens: 8192,
-    recommendedTimeoutMs: 180_000,
-    enableReasoning: true,
+    ...budgets.complex,
     prompt: `${prefix}This benchmark has TWO airtight sections: Section I (Governance Contract Audit: Q1..Q4) and Section II (Formal Multi-World Logic Deduction: Q5..Q6).
 
 === SECTION I: 20-Clause Cloud Governance Contract (C1..C20) ===
@@ -1723,9 +1712,7 @@ export function buildT7LongContextMultihop(
     isGuardTask: true,
     questionCount: 4,
     variantId: `t7-v4-s${sessionIndex}`,
-    maxTokens: 8192,
-    recommendedTimeoutMs: 240_000,
-    enableReasoning: true,
+    ...budgets.complex,
     prompt: `${prefix}Analyze the entire chronological event stream below (${totalLines} uniform entries, ~${approxTokens} tokens) and compute TWO exact results:
 
 1. Dual Committed Pointer/Swap Resolution (\`v_alpha\`, \`v_beta\`):
@@ -1981,9 +1968,7 @@ export function buildU1Arc4Optics(
     isGuardTask: false,
     questionCount: 1,
     variantId: `u1-optics-s${sessionIndex}`,
-    maxTokens: 8192,
-    recommendedTimeoutMs: 180_000,
-    enableReasoning: true,
+    ...budgets.spatial,
     prompt: `${prefix}Study the 4 Input -> Output grid examples carefully. Deduce the EXACT deterministic spatial rules purely from the examples, then predict the EXACT 12x12 Output grid for the Test Input (NO code execution tools).
 
 ${trainStr}

@@ -1,3 +1,4 @@
+import { readingPoints } from '../../src/core/report-rounds';
 import { useEffect, useRef, useState } from 'react';
 import {
   Activity,
@@ -53,6 +54,12 @@ import { VERDICT_META, fmtMs, fmtNum } from './components/StatusBadges';
 
 type TabKey = 'authenticity' | 'protocol' | 'stability' | 'boundary' | 'performance' | 'usage' | 'models';
 
+function AnalysisText({ text }: { text: string }) {
+  const points = readingPoints(text);
+  return points.length < 2 ? <>{points[0]}</> :
+    <ul className="list-disc pl-5 space-y-1">{points.map((p,i) => <li key={i}>{p}</li>)}</ul>;
+}
+
 export function App() {
   const [dark, setDark] = useState(true);
   const [health, setHealth] = useState<HealthInfo | null>(null);
@@ -65,7 +72,9 @@ export function App() {
   const [apiKey, setApiKey] = useState('');
   const [discoveredModels, setDiscoveredModels] = useState<DiscoveredModel[]>([]);
   const [liveDiscovery, setLiveDiscovery] = useState<ModelDiscoveryResult | undefined>();
-  const [discovering, setDiscovering] = useState(false);
+  const [discovering, setDiscovering] = useState<'models' | 'protocols'>();
+  const [protocolProgress, setProtocolProgress] = useState<string>();
+  const discoveryController = useRef<AbortController | null>(null);
   const [discoverError, setDiscoverError] = useState<string | undefined>();
   const [selectedModels, setSelectedModels] = useState<string[]>([]);
   const [configCollapsed, setConfigCollapsed] = useState(false);
@@ -93,22 +102,41 @@ export function App() {
     fetchHealth().then(setHealth).catch(() => {});
     apiListHarnesses().then(setInstalledHarnesses).catch(() => {});
     refreshHistory();
-    return () => unsubscribeRef.current?.();
+    return () => {
+      unsubscribeRef.current?.();
+      discoveryController.current?.abort();
+    };
   }, []);
 
-  const handleDiscover = async () => {
-    setDiscovering(true);
+  const resetDiscovery = () => {
+    discoveryController.current?.abort();
+    setLiveDiscovery(undefined);
+    setDiscoveredModels([]);
+    setDiscoverError(undefined);
+  };
+
+  const handleDiscover = async (probeProtocols = false, modelConcurrency?: number) => {
+    const controller = new AbortController();
+    discoveryController.current = controller;
+    setDiscovering(probeProtocols ? 'protocols' : 'models');
+    setProtocolProgress(undefined);
     setDiscoverError(undefined);
     try {
       const res =
         targetMode === 'harness'
-          ? await apiDiscoverModels({ harness, locale: reportLocale })
-          : await apiDiscoverModels({ baseUrl: baseUrl.trim(), apiKey: apiKey.trim(), locale: reportLocale });
+          ? await apiDiscoverModels({ harness, locale: reportLocale }, controller.signal)
+          : await apiDiscoverModels(
+              { baseUrl: baseUrl.trim(), apiKey: apiKey.trim(), probeProtocols, modelConcurrency, locale: reportLocale },
+              controller.signal,
+              probeProtocols ? (done, total) => setProtocolProgress(`${done} / ${total}`) : undefined,
+            );
+      if (controller.signal.aborted) return;
       if (res.preflight) setHarnessPreflight(res.preflight);
       setLiveDiscovery(res);
       setDiscoveredModels(res.models);
       if (res.models.length === 0 && res.error) setDiscoverError(res.error);
     } catch (err) {
+      if (controller.signal.aborted) return;
       setDiscoverError(err instanceof Error ? err.message : String(err));
       if (targetMode === 'harness') {
         setHarnessPreflight({
@@ -123,7 +151,10 @@ export function App() {
         });
       }
     } finally {
-      setDiscovering(false);
+      if (discoveryController.current === controller) {
+        discoveryController.current = null;
+        setDiscovering(undefined);
+      }
     }
   };
 
@@ -144,10 +175,8 @@ export function App() {
             const full = await apiGetAudit(doneId);
             setReport(full);
             setActiveModelIndex(0);
-            if (full.discovery) {
-              setLiveDiscovery(full.discovery);
-              setDiscoveredModels(full.discovery.models);
-            }
+            setLiveDiscovery(undefined);
+            if (full.discovery) setDiscoveredModels(full.discovery.models);
             refreshHistory();
           } catch (e) {
             setRunError(e instanceof Error ? e.message : String(e));
@@ -173,6 +202,8 @@ export function App() {
   const handleSelectHistory = async (id: string) => {
     try {
       const full = await apiGetAudit(id);
+      resetDiscovery();
+      setDiscoveredModels(full.discovery?.models ?? []);
       setReport(full);
       setActiveModelIndex(0);
       if (full.targetMode === 'harness' && full.harness) {
@@ -197,7 +228,15 @@ export function App() {
 
   const activeModel = report?.models[activeModelIndex];
   const latestEvent = events[events.length - 1];
-  const discoveryToDisplay = report?.discovery ?? liveDiscovery;
+  const handleAuditSingleModel = (modelId: string) => {
+    setSelectedModels([modelId]);
+    handleStartAudit({
+      ...(targetMode === 'harness' ? { harness } : { baseUrl: baseUrl.trim(), apiKey: apiKey.trim() }),
+      locale: reportLocale === 'auto' ? undefined : reportLocale,
+      models: [modelId],
+      preset: 'standard',
+    });
+  };
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -248,13 +287,13 @@ export function App() {
         <ConfigPanel
           targetMode={targetMode}
           onTargetModeChange={(m) => {
+            if (m !== targetMode) resetDiscovery();
             setTargetMode(m);
-            setDiscoverError(undefined);
           }}
           harness={harness}
           onHarnessChange={(h) => {
+            if (h !== harness) resetDiscovery();
             setHarness(h);
-            setDiscoverError(undefined);
           }}
           installedHarnesses={installedHarnesses}
           harnessPreflight={harnessPreflight}
@@ -262,10 +301,12 @@ export function App() {
           onReportLocaleChange={setReportLocale}
           baseUrl={baseUrl}
           apiKey={apiKey}
-          onBaseUrlChange={setBaseUrl}
-          onApiKeyChange={setApiKey}
+          onBaseUrlChange={(value) => { resetDiscovery(); setBaseUrl(value); }}
+          onApiKeyChange={(value) => { resetDiscovery(); setApiKey(value); }}
           discoveredModels={discoveredModels}
           discovering={discovering}
+          protocolProgress={protocolProgress}
+          onCancelDiscovery={() => discoveryController.current?.abort()}
           discoverError={discoverError}
           onDiscover={handleDiscover}
           selectedModels={selectedModels}
@@ -318,6 +359,17 @@ export function App() {
           </section>
         )}
 
+        {!runningId && liveDiscovery && (
+          <section className="space-y-3">
+            <h2 className="text-sm font-semibold">已发现的模型目录 ({liveDiscovery.totalCount})</h2>
+            <ModelCatalogTab
+              discovery={liveDiscovery}
+              running={Boolean(discovering)}
+              onAuditSingleModel={handleAuditSingleModel}
+            />
+          </section>
+        )}
+
         {/* Audit Report Workspace */}
         {report && activeModel && (
           <div className="space-y-5">
@@ -344,6 +396,9 @@ export function App() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2 text-xs">
+                {report.models.length > 1 && report.modelConcurrency && (
+                  <span className="text-slate-400">模型并发上限 {report.modelConcurrency}</span>
+                )}
                 <a
                   href={exportUrl(report.id, 'json')}
                   className="h-8 px-2.5 rounded-lg mc-surface hover:border-slate-600 inline-flex items-center gap-1.5 text-slate-300"
@@ -473,7 +528,16 @@ export function App() {
                   </span>
                 </div>
 
-                <p className="text-xs text-slate-200 leading-relaxed">{report.diagnosis.executiveSummary}</p>
+                <div className="text-xs text-slate-200 leading-relaxed">
+                  <AnalysisText text={report.diagnosis.executiveSummary} />
+                  <ul className="list-disc pl-5">{report.diagnosis.summaryPoints?.map((point,i) => <li key={i}>{point}</li>)}</ul>
+                </div>
+                {!!report.diagnosis.keyRecommendations?.length && (
+                  <div className="text-xs leading-relaxed">
+                    <strong>建议下一步</strong>
+                    <ul className="list-disc pl-5">{report.diagnosis.keyRecommendations.map((item,i) => <li key={i}>{item}</li>)}</ul>
+                  </div>
+                )}
                 {report.diagnosis.fallbackReason && (
                   <div className="text-[11px] text-slate-400">ℹ️ {report.diagnosis.fallbackReason}</div>
                 )}
@@ -507,26 +571,29 @@ export function App() {
                         </div>
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px]">
                           <div className="rounded bg-slate-900/50 p-2">
-                            <div className="text-slate-400 font-semibold mb-0.5">根因分析</div>
-                            <div className="text-slate-200">{iss.rootCause}</div>
+                            <div className="text-slate-400 font-semibold mb-0.5">发现了什么</div>
+                            <div className="text-slate-200"><AnalysisText text={iss.rootCause} /></div>
                           </div>
                           <div className="rounded bg-slate-900/50 p-2">
-                            <div className="text-slate-400 font-semibold mb-0.5">业务影响</div>
-                            <div className="text-slate-200">{iss.impact}</div>
+                            <div className="text-slate-400 font-semibold mb-0.5">有什么影响</div>
+                            <div className="text-slate-200"><AnalysisText text={iss.impact} /></div>
                           </div>
                           <div className="rounded bg-slate-900/50 p-2">
-                            <div className="text-slate-400 font-semibold mb-0.5">改进建议</div>
-                            <div className="text-slate-200">{iss.recommendation}</div>
+                            <div className="text-slate-400 font-semibold mb-0.5">建议怎么做</div>
+                            <div className="text-slate-200"><AnalysisText text={iss.recommendation} /></div>
                           </div>
                         </div>
                         {iss.affectedItems.length > 0 && (
-                          <div className="flex flex-wrap gap-1 pt-0.5">
-                            {iss.affectedItems.slice(0, 12).map((a) => (
+                          <details>
+                            <summary className="text-xs cursor-pointer">技术详情（{iss.affectedItems.length}）</summary>
+                            <div className="flex flex-wrap gap-1 pt-0.5">
+                            {iss.affectedItems.map((a) => (
                               <span key={a} className="px-1.5 py-0.5 rounded bg-slate-800/90 font-mono text-[10px] text-slate-300">
                                 {a}
                               </span>
                             ))}
-                          </div>
+                            </div>
+                          </details>
                         )}
                       </div>
                     ))}
@@ -547,7 +614,7 @@ export function App() {
                   { id: 'boundary', label: `边界与长上下文${activeModel.boundary ? ` (${activeModel.boundary.score})` : ''}`, icon: ShieldAlert },
                   { id: 'performance', label: '首 Token / 单 Token 性能', icon: Gauge },
                   { id: 'usage', label: '用量统计与对账', icon: Coins },
-                  { id: 'models', label: `模型列表 (${discoveryToDisplay?.totalCount ?? 0})`, icon: List },
+                  { id: 'models', label: `模型列表 (${report.discovery?.totalCount ?? 0})`, icon: List },
                 ] as { id: TabKey; label: string; icon: typeof Fingerprint }[]
               ).map((tab) => {
                 const Icon = tab.icon;
@@ -588,59 +655,11 @@ export function App() {
             {activeTab === 'usage' && <UsageCostTab usage={activeModel.usage} />}
             {activeTab === 'models' && (
               <ModelCatalogTab
-                discovery={discoveryToDisplay}
-                running={Boolean(runningId)}
-                onAuditSingleModel={(modelId) => {
-                  setSelectedModels([modelId]);
-                  handleStartAudit(
-                    targetMode === 'harness'
-                      ? {
-                          harness,
-                          locale: reportLocale === 'auto' ? undefined : reportLocale,
-                          models: [modelId],
-                          preset: 'standard',
-                        }
-                      : {
-                          baseUrl: baseUrl.trim() || report.baseUrl,
-                          apiKey: apiKey.trim(),
-                          locale: reportLocale === 'auto' ? undefined : reportLocale,
-                          models: [modelId],
-                          preset: 'standard',
-                        },
-                  );
-                }}
+                discovery={report.discovery}
+                running={Boolean(runningId || discovering)}
+                onAuditSingleModel={handleAuditSingleModel}
               />
             )}
-          </div>
-        )}
-
-        {/* Standalone Discovery Preview before first audit */}
-        {!report && !runningId && discoveryToDisplay && (
-          <div className="space-y-3">
-            <h2 className="text-sm font-semibold">已发现的模型目录 ({discoveryToDisplay.totalCount})</h2>
-            <ModelCatalogTab
-              discovery={discoveryToDisplay}
-              running={false}
-              onAuditSingleModel={(modelId) => {
-                setSelectedModels([modelId]);
-                handleStartAudit(
-                  targetMode === 'harness'
-                    ? {
-                        harness,
-                        locale: reportLocale === 'auto' ? undefined : reportLocale,
-                        models: [modelId],
-                        preset: 'standard',
-                      }
-                    : {
-                        baseUrl: baseUrl.trim(),
-                        apiKey: apiKey.trim(),
-                        locale: reportLocale === 'auto' ? undefined : reportLocale,
-                        models: [modelId],
-                        preset: 'standard',
-                      },
-                );
-              }}
-            />
           </div>
         )}
       </main>

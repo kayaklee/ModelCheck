@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { Command } from 'commander';
+import { Command, Option, InvalidArgumentError } from 'commander';
 import type {
   ApiFormat,
   AuditConfig,
@@ -13,6 +13,12 @@ import type {
   ReportLocale,
 } from '../core/types.js';
 import { runFullAudit } from '../core/auditor.js';
+import {
+  DEFAULT_AUDIT_MODEL_CONCURRENCY,
+  DEFAULT_PROTOCOL_MODEL_CONCURRENCY,
+  isValidModelConcurrency,
+  MAX_MODEL_CONCURRENCY,
+} from '../core/concurrency.js';
 import {
   extractReportIssueDigest,
   normalizeDiagnosticAnalysis,
@@ -46,12 +52,17 @@ function resolveTargetTarget(opts: { baseUrl?: string; apiKey?: string; harness?
   baseUrl?: string;
   apiKey?: string;
 } {
-  const harness = normalizeHarnessName(opts.harness || process.env.MODEL_CHECK_HARNESS);
+  const explicitApi = opts.baseUrl || opts.apiKey;
+  if (opts.harness && explicitApi) {
+    console.error('Error: --harness cannot be combined with --base-url or --api-key.');
+    process.exit(2);
+  }
+  const harness = normalizeHarnessName(opts.harness || (explicitApi ? undefined : process.env.MODEL_CHECK_HARNESS));
   if (harness) {
     return { harness };
   }
-  const baseUrl = opts.baseUrl || process.env.MODEL_CHECK_BASE_URL || '';
-  const apiKey = opts.apiKey || process.env.MODEL_CHECK_API_KEY || '';
+  const baseUrl = (opts.baseUrl || process.env.MODEL_CHECK_BASE_URL || '').trim();
+  const apiKey = (opts.apiKey || process.env.MODEL_CHECK_API_KEY || '').trim();
   if (!baseUrl || !apiKey) {
     console.error(
       'Error: Provide either --base-url + --api-key (or MODEL_CHECK_BASE_URL / MODEL_CHECK_API_KEY), OR --harness <claude|agy|codex>.',
@@ -66,6 +77,23 @@ function normalizeDiagnosisMode(raw?: string): DiagnosisMode {
   if (v === 'auto' || v === 'self' || v === 'defer' || v === 'none') return v;
   console.error(`Error: Invalid --diagnosis mode "${raw}". Use auto | self | defer | none.`);
   process.exit(2);
+}
+
+function parseRounds(raw: string): number {
+  if (!/^(?:[1-9]|10)$/.test(raw)) throw new InvalidArgumentError('Choose 1 to 10 rounds.');
+  return Number(raw);
+}
+
+function modelConcurrencyOption(defaultLimit: number): Option {
+  return new Option('--model-concurrency <n>', `Models to test at once (1-${MAX_MODEL_CONCURRENCY}, 1 for serial)`)
+    .argParser((raw: string) => {
+      const value = Number(raw);
+      if (!/^\d+$/.test(raw) || !isValidModelConcurrency(value)) {
+        throw new InvalidArgumentError(`Choose an integer from 1 to ${MAX_MODEL_CONCURRENCY}.`);
+      }
+      return value;
+    })
+    .default(defaultLimit);
 }
 
 function normalizePresetOption(raw?: string): AuditPreset {
@@ -204,6 +232,9 @@ program
   .description('Discover available models via HTTP API (/v1/models, /v1beta/models) or local CLI harness')
   .option('-b, --base-url <url>', 'Target API Base URL')
   .option('-k, --api-key <key>', 'API Key')
+  .option('--protocols', 'Test Chat, Responses, Messages and Gemini per model (HTTP only, may incur charges)')
+  .addOption(modelConcurrencyOption(DEFAULT_PROTOCOL_MODEL_CONCURRENCY))
+  .addOption(new Option('--ids-only', 'Print one complete model ID per line').conflicts(['protocols', 'json']))
   .option('--harness <name>', 'Use local CLI harness instead of Base URL + API Key: claude | agy | codex')
   .option('--lang <lang>', 'Language: auto | zh | en', 'auto')
   .option('--json', 'Output raw JSON')
@@ -219,27 +250,53 @@ program
 
     let res;
     if (target.harness) {
+      if (opts.protocols) program.error('Error: --protocols requires an HTTP API target, without --harness.', { exitCode: 2 });
       const h = await discoverHarnessModels(target.harness, { locale, matchExpectedBankCategory: matcher });
       res = h.discovery;
     } else {
       res = await discoverModels({
         baseUrl: target.baseUrl!,
         apiKey: target.apiKey!,
+        probeProtocols: opts.protocols,
+        modelConcurrency: opts.modelConcurrency,
+        onProtocolProgress: !opts.json && process.stderr.isTTY
+          ? (done, total) => process.stderr.write(`\rChecking protocols for ${done}/${total} models${done === total ? '\n' : ''}`)
+          : undefined,
         matchExpectedBankCategory: matcher,
       });
     }
 
+    if (res.status === 'fail') process.exitCode = 1;
     if (opts.json) {
       console.log(JSON.stringify(res, null, 2));
       return;
     }
+    if (res.error) console.error(res.error);
+    for (const check of res.surfaceChecks) {
+      if (check.ok && check.detail && !target.harness) console.error(`${check.surface}: ${check.detail}`);
+    }
+    if (opts.idsOnly) {
+      for (const m of res.models) console.log(m.id);
+      return;
+    }
     console.log(`\nEndpoint: ${res.endpointUrl} (HTTP ${res.httpStatus}, ${res.latencyMs}ms)`);
     console.log(`Discovered ${res.totalCount} models:\n`);
-    console.log(`${'Model ID'.padEnd(32)} ${'Family'.padEnd(10)} ${'In Bank'.padEnd(9)} ${'Expected Class'.padEnd(22)} Display Name`);
+    const idWidth = res.models.reduce((width, m) => Math.max(width, m.id.length), 32);
+    if (opts.protocols) {
+      console.log(`${'Model ID'.padEnd(idWidth)}  ${'Supported protocols'.padEnd(38)}  Unconfirmed`);
+      for (const m of res.models) {
+        const supported = m.supportedProtocols?.join(', ') || '—';
+        const unknown = m.protocolChecks?.filter((c) => c.status === 'unknown')
+          .map((c) => `${c.protocol} (${c.httpStatus || 'network'})`).join(', ') || '—';
+        console.log(`${m.id.padEnd(idWidth)}  ${supported.padEnd(38)}  ${unknown}`);
+      }
+      return;
+    }
+    console.log(`${'Model ID'.padEnd(idWidth)} ${'Family'.padEnd(10)} ${'In Bank'.padEnd(9)} ${'Expected Class'.padEnd(22)} Display Name`);
     console.log('─'.repeat(100));
     for (const m of res.models) {
       console.log(
-        `${m.id.slice(0, 31).padEnd(32)} ${m.family.padEnd(10)} ${(m.inFingerprintBank ? 'YES' : 'no').padEnd(9)} ${(m.expectedBankCategory ?? '-').slice(0, 21).padEnd(22)} ${m.displayName ?? ''}`,
+        `${m.id.padEnd(idWidth)} ${m.family.padEnd(10)} ${(m.inFingerprintBank ? 'YES' : 'no').padEnd(9)} ${(m.expectedBankCategory ?? '-').slice(0, 21).padEnd(22)} ${m.displayName ?? ''}`,
       );
     }
   });
@@ -253,24 +310,27 @@ program
   .option('--lang <lang>', 'Report language: auto | zh | en (defaults to local OS language)', 'auto')
   .option('-m, --model <models>', 'Comma-separated model ID(s) to audit, or "all" for every discovered model')
   .option('--all-models', 'Audit all discovered models from /models')
+  .addOption(modelConcurrencyOption(DEFAULT_AUDIT_MODEL_CONCURRENCY))
   .option('-p, --preset <preset>', 'Audit depth: quick (alias: fast, 6 fast groups) | standard (Golden-12) | deep (Balanced-14 + Dynamic v4 7-dim)', 'standard')
-  .option('--api-format <fmt>', 'Preferred protocol for fingerprint/benchmark/stability: auto | openai | responses | anthropic | gemini', 'auto')
+  .option('--api-format <fmt>', 'Preferred HTTP protocol for probes outside capability tasks: auto | openai | responses | anthropic | gemini', 'auto')
   .option('--surfaces <list>', 'Comma-separated protocol surfaces: auxiliary,openai_chat,openai_responses,anthropic_messages,gemini_native')
   .option('--effort <level>', 'Optional reasoning effort for fingerprinting')
   .option('--samples <n>', 'Streaming performance benchmark samples', (v) => Number.parseInt(v, 10))
-  .option('--degradation-rounds <n>', 'Independent session rounds for anti-degradation probability estimation (1-10; default: 1 quick/standard, 2 deep)', (v) => Number.parseInt(v, 10))
+  .option('--degradation-rounds <n>', 'Capability rounds (1-10, defaults to quick 3 / standard 4 / deep 5)', parseRounds)
+  .option('--fingerprint-rounds <n>', 'Dubias + ModelTrace rounds of 3 samples each (1-10, defaults to 3 / 4 / 5)', parseRounds)
+  .addOption(new Option('--question-mode <mode>', 'Repeat the same questions or rotate variants').choices(['repeat', 'variant']).default('repeat'))
   .option('--stability-seq <n>', 'Stability sequential baseline probes', (v) => Number.parseInt(v, 10))
   .option('--stability-waves <n>', 'Stability concurrent burst wave count', (v) => Number.parseInt(v, 10))
-  .option('--stability-concurrency <n>', 'Stability simultaneous requests per burst wave', (v) => Number.parseInt(v, 10))
+  .option('--stability-concurrency <n>', 'Simultaneous requests per model in each stability wave', (v) => Number.parseInt(v, 10))
   .option('--stability-interval <ms>', 'Stability delay between probes/waves in ms', (v) => Number.parseInt(v, 10))
   .option('--context-tiers <list>', 'Comma-separated long-context tiers, e.g. 16k,48k,96k')
-  .option('--timeout <ms>', 'Per-request timeout in ms', (v) => Number.parseInt(v, 10), 90000)
+  .option('--timeout <ms>', 'Override time to first output in ms (default varies by task)', (v) => Number.parseInt(v, 10))
   .option('--no-discovery', 'Skip model catalog discovery')
   .option('--no-protocol', 'Skip protocol / harness capability suite')
   .option('--no-fingerprint', 'Skip number-fingerprint authenticity check')
   .option('--no-tokenizer', 'Skip adaptive Bayesian tokenizer probe')
   .option('--no-prompt-injection', 'Skip remote extra prompt injection detection')
-  .option('--no-degradation', 'Skip anti-degradation intelligence sanity tasks')
+  .option('--no-degradation', 'Skip capability tasks (Codex / Claude Code / agy at medium effort)')
   .option('--no-performance', 'Skip streaming TTFT/TPOT benchmark')
   .option('--no-stability', 'Skip API stability & concurrency stress test')
   .option('--no-boundary', 'Skip boundary & long-context truncation suite')
@@ -328,12 +388,15 @@ program
       harness: target.harness,
       locale: opts.lang as ReportLocale | 'auto',
       models,
+      modelConcurrency: opts.modelConcurrency,
       preset: normalizePresetOption(opts.preset),
       preferredProtocol: opts.apiFormat as 'auto' | ApiFormat,
       reasoningEffort: opts.effort,
       protocolSurfaces,
       benchmarkSamples: opts.samples,
-      antiDegradationRounds: Number.isFinite(opts.degradationRounds) ? opts.degradationRounds : undefined,
+      antiDegradationRounds: opts.degradationRounds,
+      fingerprintRounds: opts.fingerprintRounds,
+      questionMode: opts.questionMode,
       stability: Object.keys(stabilityOverrides).length > 0 ? stabilityOverrides : undefined,
       boundary: contextTiers && contextTiers.length > 0 ? { contextTiers } : undefined,
       timeoutMs: opts.timeout,
@@ -376,12 +439,13 @@ program
   .option('--harness <name>', 'Use local CLI harness instead of API URL/Key: claude | agy | codex')
   .option('--lang <lang>', 'Report language: auto | zh | en', 'auto')
   .option('-m, --model <models>', 'Comma-separated model ID(s), or "all" for every discovered model')
+  .addOption(modelConcurrencyOption(DEFAULT_AUDIT_MODEL_CONCURRENCY))
   .option('--api-format <fmt>', 'Preferred protocol: auto | openai | responses | anthropic | gemini', 'auto')
   .option('--seq <n>', 'Sequential baseline probes', (v) => Number.parseInt(v, 10), 5)
   .option('--waves <n>', 'Concurrent burst wave count', (v) => Number.parseInt(v, 10), 3)
-  .option('-c, --concurrency <n>', 'Simultaneous requests per burst wave', (v) => Number.parseInt(v, 10), 4)
+  .option('-c, --concurrency <n>', 'Simultaneous requests per model in each burst wave', (v) => Number.parseInt(v, 10), 4)
   .option('--interval <ms>', 'Delay between sequential probes/waves in ms', (v) => Number.parseInt(v, 10), 250)
-  .option('--timeout <ms>', 'Per-request timeout in ms', (v) => Number.parseInt(v, 10), 60000)
+  .option('--timeout <ms>', 'Time to first output in ms', (v) => Number.parseInt(v, 10), 90000)
   .option('--diagnosis <mode>', 'AI diagnostic analysis mode: auto | self | defer | none (default: auto)', 'auto')
   .option('--out-dir <dir>', 'Base directory for exported reports (default: ./output/reports)')
   .option('--out-json [path]', 'Write full JSON report to file (bare filenames go under output/reports)')
@@ -408,6 +472,7 @@ program
         harness: target.harness,
         locale: opts.lang as ReportLocale | 'auto',
         models,
+        modelConcurrency: opts.modelConcurrency,
         preset: 'standard',
         preferredProtocol: opts.apiFormat as 'auto' | ApiFormat,
         timeoutMs: opts.timeout,
@@ -499,7 +564,7 @@ program
   .option('--harness <name>', 'Use local CLI harness: claude | agy | codex')
   .option('-m, --model <model>', 'Model ID to perform diagnostic analysis')
   .option('--lang <lang>', 'Language: auto | zh | en', 'auto')
-  .option('--timeout <ms>', 'Request timeout in ms', (v) => Number.parseInt(v, 10), 90000)
+  .option('--timeout <ms>', 'Time to first output in ms', (v) => Number.parseInt(v, 10))
   .option('--out-dir <dir>', 'Base directory for exported reports')
   .option('--out-json [path]', 'Write updated JSON report to file')
   .option('--out-digest [path]', 'Write compact issue digest JSON to file')

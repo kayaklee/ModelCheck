@@ -14,11 +14,15 @@
 
 ## Subcommands
 
+Use `--model-concurrency <n>` (1–8) to limit simultaneous models. The default is 3 for `models --protocols` and 2 for `check` and `stability`. Protocol discovery sends one request at a time per model. Set the model limit to 1 for isolated latency and rate-limit measurements. Each model retains its own burst width (`check --stability-concurrency` or `stability --concurrency`), so overlapping waves can multiply the request count.
+
 1. `harnesses [--check] [--lang <auto|zh|en>] [--json]`
    Lists local CLI harnesses (`claude`, `agy`, `codex`) and their binary detection status. Pass `--check` to run live authentication pre-flight checks against every installed harness.
 
-2. `models (-b <url> -k <key> | --harness <claude|agy|codex>) [--lang <auto|zh|en>] [--json]`
-   - **HTTP API mode**: Discovers available models across OpenAI (`/v1/models` Bearer), Anthropic (`/v1/models` x-api-key), and Gemini (`/v1beta/models` x-goog-api-key) endpoints and cross-references the bundled 84-model Dubias fingerprint bank.
+2. `models (-b <url> -k <key> | --harness <claude|agy|codex>) [--lang <auto|zh|en>] [--ids-only | [--protocols [--model-concurrency <n>]] [--json]]`
+   - `--ids-only` prints one complete model ID per line. The default HTTP lookup only reads model catalogs.
+   - `--protocols` tests all four HTTP text protocols for every unique model. Charges may apply. Combine with `--json` to read `models[].supportedProtocols` and the individual `protocolChecks`. The `inferredProtocols` field only contains name-based hints.
+   - **HTTP API mode**: Discovers available models across OpenAI (`/v1/models` Bearer), Anthropic (`/v1/models` x-api-key), and Gemini (`/v1beta/models` x-goog-api-key) endpoints and cross-references the bundled 89-model Dubias fingerprint bank.
    - **Local Harness mode**: Runs immediate fail-fast authentication pre-flight first (exits non-zero immediately if missing or not signed in), then lists models available to that harness.
 
 3. `check (-b <url> -k <key> | --harness <claude|agy|codex>) [options]`
@@ -27,11 +31,14 @@
    - `-m, --model <list>`: Comma-separated model IDs, or `all` / `*` to audit every discovered model.
    - `--all-models`: Alias for auditing all discovered models.
    - `-p, --preset <quick|fast|standard|deep>`:
-     - `quick` (alias `fast`): Core protocol/harness probes (including single-image OCR silent-drop check in HTTP mode), 3 fingerprint samples, **Fast-6** capability & anti-degradation suite (6 fast groups / 33 items: 20 SimpleQA + 5 SuperGPQA-Hard + 4 BBEH + Dynamic v4 T1 & T3 VM, 1 round default, ~40s at 4× concurrency), 16k context boundary ladder, 3 perf samples, 6 stability probes (3 seq + 1×3 burst).
-     - `standard` (default): Full 50+ protocol probes incl. multi-image/PDF/cache/forensics (or full harness capability suite), 3 fingerprint samples, adaptive Bayesian tokenizer probe, **Golden-12** 5-pillar frontier suite (12 groups / 62+ items: 35% SimpleQA 40Q + 15% SuperGPQA 10Q + 20% BBEH 8Q + 15% ARC-AGI-2 & U1 + 15% LiveCodeBench v6 VM & T7 48k RULER, 1 round default, ~1.5–3.5m at 4× concurrency), 16k/48k context ladder, 4 perf samples, 10 stability probes (4 seq + 2×3 burst).
-     - `deep`: Full probes + **Balanced-14 + Full Dynamic v4 7-Dim** suite (21 unique groups / 115 items: 60 SimpleQA + 10 SuperGPQA + 12 BBEH + ARC-AGI-2 & U1 + LiveCodeBench v6 + all 7 Dynamic v4 guards T1–T7, default 2 independent sessions with Wilson 95% CI) + 16k/48k/96k context ladder + 6 perf samples + 18 stability probes (6 seq + 3×4 burst).
-   - `--degradation-rounds <n>`: Override number of independent isolated sessions (1–10; default: 1 quick/standard, 2 deep) used to estimate degradation probability and detect intermittent/mixed-pool downgrades.
-   - `--api-format <auto|openai|responses|anthropic|gemini>`: Override primary HTTP protocol used for fingerprint, anti-degradation, performance, boundary, and stability.
+     - `quick` (alias `fast`): Core protocol/harness probes (including single-image OCR silent-drop check in HTTP mode), 9 fingerprint samples, **Fast-6** capability & anti-degradation suite (6 fast groups / 33 items: 20 SimpleQA + 5 SuperGPQA-Hard + 4 BBEH + Dynamic v4 T1 & T3 VM, 3 rounds by default), 16k context boundary ladder, 3 perf samples, 6 stability probes (3 seq + 1×3 burst).
+     - `standard` (default): Full 50+ protocol probes incl. multi-image/PDF/cache/forensics (or full harness capability suite), 12 fingerprint samples, adaptive Bayesian tokenizer probe, **Golden-12** 5-pillar frontier suite (12 groups / 62+ items: 35% SimpleQA 40Q + 15% SuperGPQA 10Q + 20% BBEH 8Q + 15% ARC-AGI-2 & U1 + 15% LiveCodeBench v6 VM & T7 48k RULER, 4 rounds by default), 16k/48k context ladder, 4 perf samples, 10 stability probes (4 seq + 2×3 burst).
+     - `deep`: Full probes + **Balanced-14 + Full Dynamic v4 7-Dim** suite (21 unique groups / 115 items: 60 SimpleQA + 10 SuperGPQA + 12 BBEH + ARC-AGI-2 & U1 + LiveCodeBench v6 + all 7 Dynamic v4 guards T1–T7, 5 rounds by default, plus 15 fingerprint samples) + 16k/48k/96k context ladder + 6 perf samples + 18 stability probes (6 seq + 3×4 burst).
+   - `--degradation-rounds <n>` and `--fingerprint-rounds <n>` independently override the defaults of 3 quick, 4 standard, 5 deep (1–10). Dubias and ModelTrace share three fresh responses per round. A strict majority is required per method.
+   - Capability tasks request `medium` in both modes. Remote GPT uses Codex (Responses), Claude uses Claude Code (Messages), and Gemini uses agy (Gemini native). Missing clients and unsupported routes leave tasks ungraded. `--effort` applies only to fingerprinting.
+   - `--question-mode repeat|variant` defaults to `repeat` (same questions, fresh sessions). Variant mode rotates questions and parameters.
+   - `--timeout <ms>` overrides time to first output. Streaming content renews a separate idle timeout. Truncation retries count towards usage, never as extra rounds.
+   - `--api-format <auto|openai|responses|anthropic|gemini>`: Override primary HTTP protocol used for fingerprint, performance, boundary, and stability.
    - `--surfaces <list>`: Restrict HTTP protocol surfaces (`auxiliary,openai_chat,openai_responses,anthropic_messages,gemini_native`).
    - `--stability-seq <n>`, `--stability-waves <n>`, `--stability-concurrency <n>`, `--stability-interval <ms>`: Customize stability waves.
    - `--context-tiers <list>`: Comma-separated long-context needle & silent-truncation ladder tiers (e.g. `16k,48k,96k`).

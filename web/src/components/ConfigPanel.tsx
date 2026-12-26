@@ -1,3 +1,9 @@
+import { defaultRoundsForPreset } from '../../../src/core/evaluation-policy';
+import {
+  DEFAULT_AUDIT_MODEL_CONCURRENCY,
+  DEFAULT_PROTOCOL_MODEL_CONCURRENCY,
+  MAX_MODEL_CONCURRENCY,
+} from '../../../src/core/concurrency';
 import { useState } from 'react';
 import {
   CheckCircle2,
@@ -6,6 +12,7 @@ import {
   Eye,
   EyeOff,
   Globe,
+  Layers,
   Loader2,
   Play,
   RefreshCw,
@@ -41,9 +48,11 @@ interface ConfigPanelProps {
   onBaseUrlChange: (v: string) => void;
   onApiKeyChange: (v: string) => void;
   discoveredModels: DiscoveredModel[];
-  discovering: boolean;
+  discovering?: 'models' | 'protocols';
+  protocolProgress?: string;
   discoverError?: string;
-  onDiscover: () => void;
+  onDiscover: (probeProtocols?: boolean, modelConcurrency?: number) => void;
+  onCancelDiscovery: () => void;
   selectedModels: string[];
   onSelectedModelsChange: (models: string[]) => void;
   running: boolean;
@@ -67,10 +76,35 @@ const ALL_SURFACES: { id: ProtocolSurface; label: string }[] = [
   { id: 'gemini_native', label: 'Gemini Native' },
 ];
 
+function ModelConcurrencySelect(props: {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+  disabled: boolean;
+}) {
+  return (
+    <label className="inline-flex items-center gap-1.5 text-xs text-slate-400">
+      {props.label}
+      <select
+        value={props.value}
+        disabled={props.disabled}
+        onChange={(e) => props.onChange(Number(e.target.value))}
+        className="mc-subtle h-8 px-2 rounded-lg text-xs cursor-pointer disabled:opacity-50"
+      >
+        {Array.from({ length: MAX_MODEL_CONCURRENCY }, (_, i) => (
+          <option key={i} value={i + 1}>{i === 0 ? '1 个（串行）' : `${i + 1} 个模型`}</option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
 export function ConfigPanel(props: ConfigPanelProps) {
   const [showKey, setShowKey] = useState(false);
   const [customModel, setCustomModel] = useState('');
   const [modelFilter, setModelFilter] = useState('');
+  const [protocolModelConcurrency, setProtocolModelConcurrency] = useState(DEFAULT_PROTOCOL_MODEL_CONCURRENCY);
+  const [modelConcurrency, setModelConcurrency] = useState(DEFAULT_AUDIT_MODEL_CONCURRENCY);
   const [preset, setPreset] = useState<AuditPreset>('standard');
   const [preferredProtocol, setPreferredProtocol] = useState<'auto' | ApiFormat>('auto');
   const [surfaces, setSurfaces] = useState<ProtocolSurface[]>(ALL_SURFACES.map((s) => s.id));
@@ -89,18 +123,21 @@ export function ConfigPanel(props: ConfigPanelProps) {
   const [includeVision, setIncludeVision] = useState(true);
   const [includeForensics, setIncludeForensics] = useState(true);
   const [benchmarkSamples, setBenchmarkSamples] = useState(4);
-  const [antiDegradationRounds, setAntiDegradationRounds] = useState(1);
+  const [antiDegradationRounds, setAntiDegradationRounds] = useState(defaultRoundsForPreset('standard'));
+  const [fingerprintRounds, setFingerprintRounds] = useState(defaultRoundsForPreset('standard'));
+  const [questionMode, setQuestionMode] = useState<'repeat' | 'variant'>('repeat');
   const [stabilityConcurrency, setStabilityConcurrency] = useState(3);
   const [stabilityWaves, setStabilityWaves] = useState(2);
 
   const applyPreset = (p: AuditPreset) => {
     setPreset(p);
+    setAntiDegradationRounds(defaultRoundsForPreset(p));
+    setFingerprintRounds(defaultRoundsForPreset(p));
     if (p === 'quick') {
       setModTokenizer(false);
       setIncludeCache(false);
       setIncludeVision(true);
       setBenchmarkSamples(3);
-      setAntiDegradationRounds(1);
       setStabilityConcurrency(3);
       setStabilityWaves(1);
     } else if (p === 'standard') {
@@ -109,7 +146,6 @@ export function ConfigPanel(props: ConfigPanelProps) {
       setIncludeVision(true);
       setIncludeForensics(true);
       setBenchmarkSamples(4);
-      setAntiDegradationRounds(1);
       setStabilityConcurrency(3);
       setStabilityWaves(2);
     } else {
@@ -118,7 +154,6 @@ export function ConfigPanel(props: ConfigPanelProps) {
       setIncludeVision(true);
       setIncludeForensics(true);
       setBenchmarkSamples(6);
-      setAntiDegradationRounds(2);
       setStabilityConcurrency(4);
       setStabilityWaves(3);
     }
@@ -150,13 +185,13 @@ export function ConfigPanel(props: ConfigPanelProps) {
   const canStart = isHarnessMode
     ? Boolean(props.harness)
     : Boolean(props.baseUrl.trim() && props.apiKey.trim());
+  const canDiscover = canStart && !props.discovering && !props.running;
+  const models = [...props.selectedModels];
+  if (customModel.trim() && !models.includes(customModel.trim())) models.push(customModel.trim());
+  const multipleModels = models.length > 1 || models.some((id) => id === '*' || id.toLowerCase() === 'all');
 
   const handleSubmit = () => {
     if (!canStart) return;
-    const models = [...props.selectedModels];
-    if (customModel.trim() && !models.includes(customModel.trim())) {
-      models.push(customModel.trim());
-    }
     props.onStartAudit({
       ...(isHarnessMode
         ? { harness: props.harness }
@@ -168,9 +203,12 @@ export function ConfigPanel(props: ConfigPanelProps) {
           }),
       locale: props.reportLocale === 'auto' ? undefined : props.reportLocale,
       models: models.length > 0 ? models : undefined,
+      modelConcurrency,
       preset,
       benchmarkSamples,
       antiDegradationRounds,
+      fingerprintRounds,
+      questionMode,
       stability: {
         concurrency: stabilityConcurrency,
         burstWaves: stabilityWaves,
@@ -326,8 +364,8 @@ export function ConfigPanel(props: ConfigPanelProps) {
                 </div>
                 <button
                   type="button"
-                  disabled={props.discovering}
-                  onClick={props.onDiscover}
+                  disabled={!canDiscover}
+                  onClick={() => props.onDiscover()}
                   className="h-8 px-3 rounded-lg border border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap cursor-pointer"
                 >
                   {props.discovering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
@@ -339,31 +377,22 @@ export function ConfigPanel(props: ConfigPanelProps) {
             /* Base URL + API Key */
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
               <div className="lg:col-span-6 space-y-1.5">
-                <label className="text-xs font-medium text-slate-400">API Base URL</label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={props.baseUrl}
-                    onChange={(e) => props.onBaseUrlChange(e.target.value)}
-                    placeholder="https://api.example.com 或 https://gateway.example.com/api"
-                    className="flex-1 h-9 px-3 rounded-lg mc-subtle text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                  />
-                  <button
-                    type="button"
-                    disabled={props.discovering || !props.baseUrl.trim() || !props.apiKey.trim()}
-                    onClick={props.onDiscover}
-                    className="h-9 px-3 rounded-lg border border-slate-700 bg-slate-800/70 hover:bg-slate-800 text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 whitespace-nowrap cursor-pointer"
-                  >
-                    {props.discovering ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                    拉取模型列表
-                  </button>
-                </div>
+                <label htmlFor="base-url" className="text-xs font-medium text-slate-400">API Base URL</label>
+                <input
+                  id="base-url"
+                  type="text"
+                  value={props.baseUrl}
+                  onChange={(e) => props.onBaseUrlChange(e.target.value)}
+                  placeholder="https://api.example.com 或 https://gateway.example.com/api"
+                  className="w-full h-9 px-3 rounded-lg mc-subtle text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                />
               </div>
 
               <div className="lg:col-span-6 space-y-1.5">
-                <label className="text-xs font-medium text-slate-400">API Key（仅在内存用于本次探测，不落盘）</label>
+                <label htmlFor="api-key" className="text-xs font-medium text-slate-400">API Key（仅在内存用于本次探测，不落盘）</label>
                 <div className="relative">
                   <input
+                    id="api-key"
                     type={showKey ? 'text' : 'password'}
                     value={props.apiKey}
                     onChange={(e) => props.onApiKeyChange(e.target.value)}
@@ -379,6 +408,39 @@ export function ConfigPanel(props: ConfigPanelProps) {
                     {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+              </div>
+
+              <div className="lg:col-span-12 flex flex-wrap items-center gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={!canDiscover}
+                  onClick={() => props.onDiscover()}
+                  className="h-9 px-3 rounded-lg mc-subtle hover:border-blue-500 font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                >
+                  {props.discovering === 'models' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                  获取模型列表
+                </button>
+                <button
+                  type="button"
+                  disabled={!canDiscover}
+                  onClick={() => props.onDiscover(true, protocolModelConcurrency)}
+                  className="h-9 px-3 rounded-lg border border-blue-500/50 bg-blue-500/10 hover:bg-blue-500/20 font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                >
+                  {props.discovering === 'protocols' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}
+                  {props.discovering === 'protocols' ? `探测中 ${props.protocolProgress ?? ''}` : '获取模型 + 协议'}
+                </button>
+                {props.discovering && (
+                  <button type="button" onClick={props.onCancelDiscovery} className="px-2 text-rose-400 cursor-pointer">
+                    停止查询
+                  </button>
+                )}
+                <ModelConcurrencySelect
+                  label="探测并发"
+                  value={protocolModelConcurrency}
+                  onChange={setProtocolModelConcurrency}
+                  disabled={Boolean(props.discovering || props.running)}
+                />
+                <span className="text-[var(--muted)]">仅获取列表不调用模型。每个模型依次测试 4 种协议，可能产生费用。</span>
               </div>
             </div>
           )}
@@ -502,7 +564,7 @@ export function ConfigPanel(props: ConfigPanelProps) {
                       preset === p ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-slate-200'
                     }`}
                   >
-                    {p === 'quick' ? '快速冒烟 (Fast-6)' : p === 'standard' ? '标准体检 (Golden-12 · 推荐)' : '深度取证 (Balanced-14 + v4 7维)'}
+                    {p === 'quick' ? '快速冒烟 (Fast-6)' : p === 'standard' ? '标准体检 (Golden-12 · 推荐)' : '深度取证 (Balanced-14 + v4 7维)'} · {defaultRoundsForPreset(p)} 轮
                   </button>
                 ))}
               </div>
@@ -517,7 +579,13 @@ export function ConfigPanel(props: ConfigPanelProps) {
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-3">
+              <ModelConcurrencySelect
+                label="检测并发"
+                value={modelConcurrency}
+                onChange={setModelConcurrency}
+                disabled={props.running}
+              />
               {props.running ? (
                 <button
                   type="button"
@@ -530,7 +598,7 @@ export function ConfigPanel(props: ConfigPanelProps) {
               ) : (
                 <button
                   type="button"
-                  disabled={!canStart}
+                  disabled={!canStart || Boolean(props.discovering)}
                   onClick={handleSubmit}
                   className="h-9 px-5 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                 >
@@ -540,6 +608,12 @@ export function ConfigPanel(props: ConfigPanelProps) {
               )}
             </div>
           </div>
+
+          {multipleModels && modelConcurrency > 1 && (modPerformance || modStability) && (
+            <p className="text-xs text-[var(--muted)]">
+              多个模型会共享网关限额，可能影响延迟和限流结果。单独比较性能时，可把检测并发设为 1。
+            </p>
+          )}
 
           {/* Advanced Module Options */}
           {showAdvanced && (
@@ -552,7 +626,7 @@ export function ConfigPanel(props: ConfigPanelProps) {
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={modFingerprint} onChange={(e) => setModFingerprint(e.target.checked)} />
-                  数字行为指纹 (Dubias 84模型 + ModelTrace v6)
+                  数字行为指纹 (Dubias + ModelTrace v6)
                 </label>
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={modTokenizer} onChange={(e) => setModTokenizer(e.target.checked)} />
@@ -566,6 +640,9 @@ export function ConfigPanel(props: ConfigPanelProps) {
                   <input type="checkbox" checked={modDegradation} onChange={(e) => setModDegradation(e.target.checked)} />
                   能力分级与防降智体检 (SimpleQA/SuperGPQA/BBEH/ARC/LCB/v4)
                 </label>
+                {modDegradation && <p className="ml-5 text-xs text-slate-400">
+                  {isHarnessMode ? '当前 CLI 统一使用 medium 作答。' : '作答统一使用 medium。GPT 需 Codex，Claude 需 Claude Code，Gemini 需 agy。缺少对应 CLI 或原生接口时不计分。'}
+                </p>}
                 <label className="flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={modPerformance} onChange={(e) => setModPerformance(e.target.checked)} />
                   流式 TTFT / TPOT / TPS 基准测试
@@ -638,18 +715,31 @@ export function ConfigPanel(props: ConfigPanelProps) {
                   />
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400">防降智独立 Session 轮数:</span>
+                  <span className="text-slate-400">指纹轮数（每轮 3 份样本）</span>
+                  <input type="number" min={1} max={10} value={fingerprintRounds} aria-label="指纹轮数"
+                    onChange={e => setFingerprintRounds(Math.max(1, Math.min(10, Math.round(Number(e.target.value) || 1))))}
+                    className="mc-surface rounded px-2 py-1 text-xs font-mono w-16 text-right" />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">能力题复测方式</span>
+                  <select value={questionMode} onChange={e => setQuestionMode(e.target.value === 'variant' ? 'variant' : 'repeat')}
+                    aria-label="能力题复测方式" className="mc-surface rounded px-2 py-1 text-xs">
+                    <option value="repeat">同题复测</option><option value="variant">轮换变体</option>
+                  </select>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">能力评测轮数</span>
                   <input
                     type="number"
                     min={1}
                     max={10}
                     value={antiDegradationRounds}
-                    onChange={(e) => setAntiDegradationRounds(Math.max(1, Math.min(10, Number(e.target.value) || 3)))}
+                    onChange={(e) => setAntiDegradationRounds(Math.max(1, Math.min(10, Math.round(Number(e.target.value) || 1))))}
                     className="mc-surface rounded px-2 py-1 text-xs font-mono w-16 text-right"
                   />
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400">稳定性并发度 / 波次:</span>
+                  <span className="text-slate-400">单模型每波并发 / 波次</span>
                   <div className="flex items-center gap-1.5">
                     <input
                       type="number"

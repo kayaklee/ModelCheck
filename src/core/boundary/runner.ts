@@ -1,3 +1,4 @@
+import { budgets } from '../evaluation-policy.js';
 import type {
   ApiFormat,
   AssertionResult,
@@ -166,14 +167,14 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
     else authHeaders.Authorization = `Bearer ${opts.apiKey}`;
   }
 
-  const sendPrompt = (prompt: string, maxTokens: number, stream: boolean, timeoutMs: number) => {
+  const sendPrompt = (prompt: string, maxTokens: number, stream: boolean, timeoutMs: number, idleTimeoutMs?: number) => {
     if (opts.harness) {
       return executeHarnessPrompt({
         harness: opts.harness,
         binaryPath: opts.harnessBinaryPath,
         model: opts.model,
         prompt,
-        timeoutMs,
+        timeoutMs, idleTimeoutMs,
         signal: opts.signal,
       });
     }
@@ -186,7 +187,7 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
       headers: { ...authHeaders, ...headers },
       body,
       apiKeyToRedact: opts.apiKey,
-      timeoutMs,
+      timeoutMs, idleTimeoutMs,
       signal: opts.signal,
     });
   };
@@ -210,7 +211,7 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
       ),
     );
     const fixture = buildLongContextNeedlePrompt(targetTokens);
-    const res = await sendPrompt(fixture.prompt, 512, true, Math.max(opts.timeoutMs ?? 90_000, 120_000));
+    const res = await sendPrompt(fixture.prompt, budgets.short.maxTokens, true, opts.timeoutMs ?? budgets.complex.recommendedTimeoutMs, budgets.complex.idleTimeoutMs);
 
     usages.push({
       success: res.ok,
@@ -332,9 +333,9 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
     // Immediately verify clean recovery with a normal follow-up request
     const recoverRes = await sendPrompt(
       'Reply with ONLY the token RECOVER_OK.',
-      64,
+      budgets.basic.maxTokens,
       false,
-      Math.min(opts.timeoutMs ?? 60_000, 45_000),
+      opts.timeoutMs ?? budgets.basic.recommendedTimeoutMs,
     );
     usages.push({
       success: recoverRes.ok,
@@ -430,7 +431,7 @@ export async function runBoundarySuite(opts: RunBoundarySuiteOptions): Promise<{
     const trickyPrompt =
       `Inspect the payload between markers and echo ONLY the exact code inside <CODE>...</CODE>:\n` +
       `Payload: "C:\\new\\tab\\u0000" | 👨‍👩‍👧‍👦🚀 | 中文测试「引号」 | \`\`\`json {"a":1}\`\`\` | <CODE>${tag}</CODE>`;
-    const uniRes = await sendPrompt(trickyPrompt, 256, false, Math.min(opts.timeoutMs ?? 60_000, 45_000));
+    const uniRes = await sendPrompt(trickyPrompt, budgets.basic.maxTokens, false, opts.timeoutMs ?? 90_000);
     usages.push({
       success: uniRes.ok,
       pureText: !isHarness && (uniRes.usage.reasoningTokens ?? 0) === 0,

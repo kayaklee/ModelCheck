@@ -1,6 +1,42 @@
 import { useState } from 'react';
-import { Play, Search } from 'lucide-react';
-import type { ModelDiscoveryResult } from '../types';
+import { Download, Play, Search } from 'lucide-react';
+import { downloadModelList } from '../api';
+import type { DiscoveredModel, HttpApiFormat, ModelDiscoveryResult } from '../types';
+
+const PROTOCOL_LABELS: Record<HttpApiFormat, string> = {
+  openai: 'OpenAI Chat',
+  responses: 'OpenAI Responses',
+  anthropic: 'Anthropic Messages',
+  gemini: 'Gemini Native',
+};
+
+function ProtocolResults({ model }: { model: DiscoveredModel }) {
+  const unknown = model.protocolChecks?.filter((c) => c.status === 'unknown').length ?? 0;
+  return (
+    <details className="min-w-56 max-w-sm">
+      <summary className="cursor-pointer leading-6">
+        {model.supportedProtocols?.length ? model.supportedProtocols.map((protocol) => (
+          <span key={protocol} className="inline-block mr-1.5 px-1.5 rounded bg-emerald-500/10 text-emerald-500 font-medium leading-5">
+            {PROTOCOL_LABELS[protocol]}
+          </span>
+        )) : '暂无已验证协议'}
+        {unknown > 0 && <span className="text-amber-500 text-[11px]">{unknown} 项未确认</span>}
+      </summary>
+      <div className="mt-2 space-y-2 text-[11px] text-[var(--muted)]">
+        {model.protocolChecks?.map((c) => (
+          <div key={c.protocol} className="break-words">
+            <div className="font-medium">
+              {PROTOCOL_LABELS[c.protocol]} · {{ supported: '支持', unsupported: '不支持', unknown: '未确认' }[c.status]}
+              {c.httpStatus > 0 && ` · HTTP ${c.httpStatus}`} · {c.latencyMs}ms
+            </div>
+            <div className="break-all font-mono">{c.endpointUrl} · {c.authMode}</div>
+            {c.error && <div className="break-all">{c.error}</div>}
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
 
 export function ModelCatalogTab({
   discovery,
@@ -13,6 +49,7 @@ export function ModelCatalogTab({
 }) {
   const [query, setQuery] = useState('');
   const [familyFilter, setFamilyFilter] = useState('all');
+  const [protocolFilter, setProtocolFilter] = useState('all');
 
   if (!discovery) {
     return (
@@ -22,9 +59,11 @@ export function ModelCatalogTab({
     );
   }
 
+  const withProtocols = discovery.models.some((m) => m.supportedProtocols !== undefined);
   const families = Object.entries(discovery.families).sort((a, b) => b[1] - a[1]);
   const filtered = discovery.models.filter((m) => {
     if (familyFilter !== 'all' && m.family !== familyFilter) return false;
+    if (withProtocols && protocolFilter !== 'all' && !m.supportedProtocols?.some((p) => p === protocolFilter)) return false;
     if (!query.trim()) return true;
     const q = query.toLowerCase();
     return (
@@ -56,6 +95,9 @@ export function ModelCatalogTab({
             <div className="font-mono text-[11px] text-slate-300">
               {sc.ok ? `发现 ${sc.modelCount} 个模型 · ${sc.latencyMs}ms` : sc.detail ?? '不可用'}
             </div>
+            {sc.ok && sc.detail && discovery.authModeUsed !== 'harness' && (
+              <div className="text-amber-500 break-all">{sc.detail}</div>
+            )}
           </div>
         ))}
       </div>
@@ -72,6 +114,17 @@ export function ModelCatalogTab({
             className="w-full h-8 pl-8 pr-3 rounded-lg mc-surface text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
           />
         </div>
+        {withProtocols && (
+          <select
+            aria-label="按已验证协议筛选"
+            value={protocolFilter}
+            onChange={(e) => setProtocolFilter(e.target.value)}
+            className="h-8 px-2.5 rounded-lg mc-surface text-xs"
+          >
+            <option value="all">全部协议</option>
+            {Object.entries(PROTOCOL_LABELS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        )}
         <div className="flex flex-wrap gap-1.5">
           <button
             type="button"
@@ -95,6 +148,14 @@ export function ModelCatalogTab({
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          disabled={!filtered.length}
+          onClick={() => downloadModelList(filtered, withProtocols)}
+          className="ml-auto h-8 px-2.5 rounded-lg mc-surface hover:border-blue-500 text-xs inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5" /> 导出 JSON ({filtered.length})
+        </button>
       </div>
 
       {/* Models Table */}
@@ -104,6 +165,7 @@ export function ModelCatalogTab({
             <thead className="mc-subtle text-[11px] text-slate-400">
               <tr>
                 <th className="py-2.5 px-3">Model ID</th>
+                {withProtocols && <th className="py-2.5 px-3">实测支持的协议（展开查看详情）</th>}
                 <th className="py-2.5 px-3">展示名称</th>
                 <th className="py-2.5 px-3">家族</th>
                 <th className="py-2.5 px-3">指纹库匹配</th>
@@ -115,6 +177,7 @@ export function ModelCatalogTab({
               {filtered.map((m) => (
                 <tr key={m.id} className="hover:bg-slate-800/30">
                   <td className="py-2.5 px-3 font-mono font-medium">{m.id}</td>
+                  {withProtocols && <td className="py-2.5 px-3"><ProtocolResults model={m} /></td>}
                   <td className="py-2.5 px-3 text-slate-300">{m.displayName ?? '—'}</td>
                   <td className="py-2.5 px-3 font-mono text-slate-400">{m.family}</td>
                   <td className="py-2.5 px-3 font-mono">

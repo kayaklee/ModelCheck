@@ -1,5 +1,7 @@
 import type { ApiFormat, DiscoveredModel, ModelDiscoveryResult } from './types.js';
-import { executeInstrumentedRequest } from './http-client.js';
+import { DEFAULT_PROTOCOL_MODEL_CONCURRENCY, resolveModelConcurrency } from './concurrency.js';
+import { collectSecretsFromHeaders, executeInstrumentedRequest, redactSecrets } from './http-client.js';
+import { probeCatalogProtocols } from './protocol/availability.js';
 import { resolveEndpoints } from './url-resolver.js';
 
 const KNOWN_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -88,13 +90,19 @@ function parseEffortsFromApi(item: Record<string, unknown>): string[] | undefine
   return undefined;
 }
 
-function extractModelItems(payload: unknown): unknown[] {
+function extractModelItems(payload: unknown): unknown[] | undefined {
   if (Array.isArray(payload)) return payload;
-  if (!isObj(payload)) return [];
+  if (!isObj(payload)) return undefined;
   if (Array.isArray(payload.data)) return payload.data;
   if (Array.isArray(payload.models)) return payload.models;
   if (isObj(payload.data) && Array.isArray(payload.data.data)) return payload.data.data;
-  return [];
+  if (isObj(payload.data) && Array.isArray(payload.data.models)) return payload.data.models;
+  return undefined;
+}
+
+function modelId(item: unknown): string {
+  if (!isObj(item)) return strVal(item);
+  return strVal(item.id) || strVal(item.model) || strVal(item.model_id) || strVal(item.name).replace(/^models\//, '');
 }
 
 function nextPaginationCursor(payload: unknown): { param: string; value: string } | undefined {
@@ -115,6 +123,11 @@ function nextPaginationCursor(payload: unknown): { param: string; value: string 
 export interface DiscoverModelsOptions {
   baseUrl: string;
   apiKey: string;
+  /** Opt in to billable generation requests for every unique model. */
+  probeProtocols?: boolean;
+  /** Maximum simultaneous models during protocol checks. Catalog GETs are independent. */
+  modelConcurrency?: number;
+  onProtocolProgress?: (completed: number, total: number) => void;
   timeoutMs?: number;
   signal?: AbortSignal;
   extraHeaders?: Record<string, string>;
@@ -123,9 +136,9 @@ export interface DiscoverModelsOptions {
 }
 
 export async function discoverModels(opts: DiscoverModelsOptions): Promise<ModelDiscoveryResult> {
+  const modelConcurrency = resolveModelConcurrency(opts, DEFAULT_PROTOCOL_MODEL_CONCURRENCY);
   const endpoints = resolveEndpoints(opts.baseUrl);
   const timeoutMs = Math.min(opts.timeoutMs ?? 30_000, 30_000);
-  const surfaceChecks: ModelDiscoveryResult['surfaceChecks'] = [];
 
   const tryList = async (
     surface: string,
@@ -141,10 +154,7 @@ export async function discoverModels(opts: DiscoverModelsOptions): Promise<Model
       headers['x-goog-api-key'] = opts.apiKey;
     }
 
-    const allItems: unknown[] = [];
-    let pages = 0;
-    let cursor: { param: string; value: string } | undefined;
-    let firstRes = await executeInstrumentedRequest({
+    const firstRes = await executeInstrumentedRequest({
       method: 'GET',
       url,
       format: 'raw',
@@ -153,15 +163,23 @@ export async function discoverModels(opts: DiscoverModelsOptions): Promise<Model
       timeoutMs,
       signal: opts.signal,
     });
-    pages = 1;
+    const firstItems = firstRes.ok ? extractModelItems(firstRes.json) : undefined;
+    const items = firstItems ? [...firstItems] : [];
+    let detail = firstRes.error ?? (firstItems ? undefined : 'Expected a JSON model list.');
+    let pages = 1;
     let totalLatency = firstRes.timing.totalMs;
 
-    if (firstRes.ok && firstRes.json) {
-      allItems.push(...extractModelItems(firstRes.json));
-      cursor = nextPaginationCursor(firstRes.json);
-      while (cursor && pages < 10 && allItems.length < 2000) {
+    if (firstItems) {
+      let cursor = nextPaginationCursor(firstRes.json);
+      const visited = new Set<string>();
+      while (cursor && !opts.signal?.aborted) {
         const nextUrl = new URL(url);
         nextUrl.searchParams.set(cursor.param, cursor.value);
+        if (pages >= 10 || items.length >= 2000 || visited.has(nextUrl.href)) {
+          detail = 'Partial catalog: pagination limit or repeated cursor.';
+          break;
+        }
+        visited.add(nextUrl.href);
         const pageRes = await executeInstrumentedRequest({
           method: 'GET',
           url: nextUrl.href,
@@ -172,41 +190,40 @@ export async function discoverModels(opts: DiscoverModelsOptions): Promise<Model
           signal: opts.signal,
         });
         totalLatency += pageRes.timing.totalMs;
-        if (!pageRes.ok || !pageRes.json) break;
-        allItems.push(...extractModelItems(pageRes.json));
+        const pageItems = pageRes.ok ? extractModelItems(pageRes.json) : undefined;
+        if (!pageItems) {
+          detail = `Partial catalog: ${pageRes.error ?? 'Expected a JSON model list.'}`;
+          break;
+        }
+        items.push(...pageItems);
         pages += 1;
-        const nextCur = nextPaginationCursor(pageRes.json);
-        if (!nextCur || (nextCur.param === cursor.param && nextCur.value === cursor.value)) break;
-        cursor = nextCur;
+        cursor = nextPaginationCursor(pageRes.json);
       }
     }
 
-    surfaceChecks.push({
+    const check = {
       surface,
       url,
       httpStatus: firstRes.httpStatus,
-      ok: firstRes.ok,
-      modelCount: allItems.length,
+      ok: firstItems !== undefined,
+      modelCount: items.length,
       latencyMs: Math.round(totalLatency),
-      detail: firstRes.error,
-    });
-
-    return { res: firstRes, items: allItems, pages, totalLatency, authMode, url };
+      detail,
+    };
+    return { check, items, pages, authMode, headers: firstRes.responseHeaders };
   };
 
-  // Probe OpenAI Bearer /v1/models first, then Anthropic x-api-key /v1/models, then Gemini /v1beta/models
-  const [openaiTry, anthropicTry, geminiTry] = await Promise.all([
+  // Probe in parallel. Merge in a stable order, preferring OpenAI, then Anthropic, then Gemini.
+  const attempts = await Promise.all([
     tryList('OpenAI /v1/models (Bearer)', endpoints.modelsListOpenAI, 'bearer'),
     tryList('Anthropic /v1/models (x-api-key)', endpoints.modelsListOpenAI, 'x-api-key'),
     tryList('Gemini /v1beta/models (x-goog-api-key)', endpoints.modelsListGemini, 'x-goog-api-key'),
   ]);
 
-  // Merge unique models, prioritizing OpenAI -> Anthropic -> Gemini
-  const primary =
-    (openaiTry.res.ok && openaiTry.items.length > 0 && openaiTry) ||
-    (anthropicTry.res.ok && anthropicTry.items.length > 0 && anthropicTry) ||
-    (geminiTry.res.ok && geminiTry.items.length > 0 && geminiTry) ||
-    openaiTry;
+  const primary = attempts.find((a) => a.items.length > 0) ?? attempts.find((a) => a.check.ok) ?? attempts[0];
+  const surfaceChecks = attempts.map((a) => a.check);
+  const partial = surfaceChecks.some((s) => s.ok && s.detail);
+  const secrets = collectSecretsFromHeaders(opts.extraHeaders ?? {}, opts.apiKey);
 
   const seen = new Set<string>();
   const models: DiscoveredModel[] = [];
@@ -214,34 +231,30 @@ export async function discoverModels(opts: DiscoverModelsOptions): Promise<Model
 
   const ingest = (items: unknown[]) => {
     for (const rawItem of items) {
-      let id = '';
+      const id = modelId(rawItem);
+      if (!id || seen.has(id) || secrets.includes(id)) continue;
+      seen.add(id);
+
       let displayName: string | undefined;
       let ownedBy: string | undefined;
       let created: number | undefined;
       let type: string | undefined;
       let rawRecord: Record<string, unknown> | undefined;
 
-      if (typeof rawItem === 'string') {
-        id = rawItem.trim();
-      } else if (isObj(rawItem)) {
-        rawRecord = rawItem;
-        id =
-          strVal(rawItem.id) ||
-          strVal(rawItem.model) ||
-          strVal(rawItem.model_id) ||
-          strVal(rawItem.name).replace(/^models\//, '');
+      if (isObj(rawItem)) {
+        // Mask echoed credentials in metadata without rewriting model IDs containing a local placeholder key.
+        rawRecord = JSON.parse(JSON.stringify(rawItem, (_, value) =>
+          typeof value === 'string' ? redactSecrets(value, secrets) : value,
+        )) as Record<string, unknown>;
         displayName =
-          strVal(rawItem.display_name) ||
-          strVal(rawItem.displayName) ||
-          (strVal(rawItem.name) !== id ? strVal(rawItem.name) : '') ||
+          strVal(rawRecord.display_name) ||
+          strVal(rawRecord.displayName) ||
+          (strVal(rawRecord.name) !== id ? strVal(rawRecord.name) : '') ||
           undefined;
-        ownedBy = strVal(rawItem.owned_by) || strVal(rawItem.ownedBy) || strVal(rawItem.publisher) || undefined;
-        created = typeof rawItem.created === 'number' ? rawItem.created : undefined;
-        type = strVal(rawItem.type) || undefined;
+        ownedBy = strVal(rawRecord.owned_by) || strVal(rawRecord.ownedBy) || strVal(rawRecord.publisher) || undefined;
+        created = typeof rawRecord.created === 'number' ? rawRecord.created : undefined;
+        type = strVal(rawRecord.type) || undefined;
       }
-
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
 
       const family = inferModelFamily(id);
       families[family] = (families[family] ?? 0) + 1;
@@ -274,24 +287,27 @@ export async function discoverModels(opts: DiscoverModelsOptions): Promise<Model
     }
   };
 
-  ingest(openaiTry.items);
-  ingest(anthropicTry.items);
-  ingest(geminiTry.items);
+  for (const attempt of attempts) ingest(attempt.items);
 
   models.sort((a, b) => a.id.localeCompare(b.id));
+  if (opts.probeProtocols === true && models.length > 0) {
+    await probeCatalogProtocols(models, {
+      endpoints, apiKey: opts.apiKey, timeoutMs, signal: opts.signal, extraHeaders: opts.extraHeaders, modelConcurrency,
+    }, opts.onProtocolProgress);
+  }
 
   return {
-    status: models.length > 0 ? 'pass' : primary.res.ok ? 'warn' : 'fail',
-    endpointUrl: primary.url,
+    status: !primary.check.ok ? 'fail' : models.length === 0 || partial ? 'warn' : 'pass',
+    endpointUrl: primary.check.url,
     authModeUsed: primary.authMode,
-    httpStatus: primary.res.httpStatus,
-    latencyMs: Math.round(primary.totalLatency),
+    httpStatus: primary.check.httpStatus,
+    latencyMs: primary.check.latencyMs,
     models,
     totalCount: models.length,
     families,
     paginationPages: primary.pages,
-    headers: primary.res.responseHeaders,
-    error: models.length === 0 ? primary.res.error ?? 'Model list endpoint returned 0 models.' : undefined,
+    headers: primary.headers,
+    error: models.length === 0 ? primary.check.detail ?? 'Model list endpoint returned 0 models.' : undefined,
     surfaceChecks,
   };
 }

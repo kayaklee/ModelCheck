@@ -1,3 +1,5 @@
+import { Agent } from 'undici';
+import { progressTimeout } from './progress-timeout.js';
 import { deflateSync } from 'node:zlib';
 import type {
   ApiFormat,
@@ -19,6 +21,7 @@ export interface InstrumentedRequestOptions {
   body?: unknown;
   apiKeyToRedact?: string;
   timeoutMs?: number;
+  idleTimeoutMs?: number;
   signal?: AbortSignal;
   /** Optional early stop callback for streaming (e.g. number cap in fingerprinting). */
   onTextDelta?: (accumulatedText: string, delta: string) => boolean | void;
@@ -46,6 +49,7 @@ export interface InstrumentedResponse {
   reasoningText: string;
   toolCalls: StreamToolCallAccum[];
   finishReason?: string;
+  incompleteReason?: string;
   stopSequence?: string;
   sseEventTypes: string[];
   sseEvents: Record<string, unknown>[];
@@ -545,6 +549,9 @@ export function estimatePromptTextTokens(body: unknown): number {
   return tokens + msgCount * 4 + (msgCount > 0 ? 4 : 0);
 }
 
+// Node fetch otherwise has its own five-minute header/body deadlines.
+const longRequestDispatcher = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
+
 export async function executeInstrumentedRequest(
   opts: InstrumentedRequestOptions,
 ): Promise<InstrumentedResponse> {
@@ -566,7 +573,10 @@ export async function executeInstrumentedRequest(
 
   const controller = new AbortController();
   let timedOut = false;
-  const timer = timeoutMs > 0 ? setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs) : undefined;
+  const deadline = progressTimeout(timeoutMs, opts.idleTimeoutMs, () => {
+    timedOut = true;
+    controller.abort();
+  });
   const combinedSignal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
 
   let httpStatus = 0;
@@ -580,6 +590,7 @@ export async function executeInstrumentedRequest(
   let reasoningText = '';
   const toolCallMap = new Map<number, StreamToolCallAccum>();
   let finishReason: string | undefined;
+  let incompleteReason: string | undefined;
   let stopSequence: string | undefined;
   const sseEventTypes: string[] = [];
   const sseEvents: Record<string, unknown>[] = [];
@@ -605,6 +616,7 @@ export async function executeInstrumentedRequest(
 
   const recordVisibleDelta = (delta: string) => {
     if (!delta) return;
+    deadline.progress();
     const now = performance.now();
     if (firstVisibleAt === undefined) {
       firstVisibleAt = now;
@@ -619,6 +631,7 @@ export async function executeInstrumentedRequest(
 
   const recordReasoningDelta = (delta: string) => {
     if (!delta) return;
+    deadline.progress();
     if (firstReasoningAt === undefined) firstReasoningAt = performance.now();
     reasoningText += delta;
   };
@@ -645,6 +658,7 @@ export async function executeInstrumentedRequest(
       body: opts.body !== undefined ? (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)) : undefined,
       signal: combinedSignal,
       redirect: 'follow',
+      ...(Math.max(timeoutMs, opts.idleTimeoutMs ?? 0) >= 300_000 ? { dispatcher: longRequestDispatcher } : {}),
     });
 
     ttfbMs = performance.now() - t0;
@@ -723,6 +737,14 @@ export async function executeInstrumentedRequest(
           if (sseEventTypes.length < 400) sseEventTypes.push(evType);
           if (sseEvents.length < 40) sseEvents.push(data);
 
+          const usage = asObj(data.usage ?? asObj(data.response).usage ?? asObj(data.message).usage);
+          const details = asObj(usage.output_tokens_details ?? usage.completion_tokens_details);
+          const geminiUsage = asObj(data.usageMetadata);
+          deadline.observeTokens(
+            asInt(usage.output_tokens) ?? asInt(usage.completion_tokens) ?? asInt(geminiUsage.candidatesTokenCount),
+            asInt(details.thinking_tokens) ?? asInt(details.reasoning_tokens) ?? asInt(geminiUsage.thoughtsTokenCount),
+            evType === 'message_start',
+          );
           recordMetadata(data);
           collectProvenancePaths(data, 'sse', provenance.signalPaths);
 
@@ -748,7 +770,7 @@ export async function executeInstrumentedRequest(
               else if (asStr(delta.reasoning)) recordReasoningDelta(asStr(delta.reasoning));
               if (asStr(delta.refusal)) {
                 finishReason = 'refusal';
-                error = `Model refused: ${asStr(delta.refusal)}`;
+                error = redactSecrets(`Model refused: ${asStr(delta.refusal)}`, secretsToRedact);
                 errorCategory = 'refusal';
               }
               if (typeof delta.content === 'string' && delta.content.length > 0) {
@@ -764,8 +786,9 @@ export async function executeInstrumentedRequest(
                   const existing = toolCallMap.get(idx) ?? { index: idx, id: '', name: '', argumentsJson: '' };
                   if (asStr(tc.id)) existing.id = asStr(tc.id);
                   const fn = asObj(tc.function);
-                  if (asStr(fn.name)) existing.name += asStr(fn.name);
+                  if (asStr(fn.name)) { deadline.progress(); existing.name += asStr(fn.name); }
                   if (typeof fn.arguments === 'string') {
+                    if (fn.arguments) deadline.progress();
                     existing.argumentsJson += fn.arguments;
                     if (firstVisibleAt === undefined) firstVisibleAt = performance.now();
                     lastVisibleAt = performance.now();
@@ -790,6 +813,7 @@ export async function executeInstrumentedRequest(
               } else if (block.type === 'text' && asStr(block.text)) {
                 recordVisibleDelta(asStr(block.text));
               } else if (block.type === 'tool_use') {
+                deadline.progress();
                 activeAnthropicToolIndex = idx;
                 toolCallMap.set(idx, {
                   index: idx,
@@ -815,6 +839,7 @@ export async function executeInstrumentedRequest(
                 const idx = asInt(data.index) ?? activeAnthropicToolIndex;
                 const existing = toolCallMap.get(idx);
                 if (existing) {
+                  if (asStr(delta.partial_json)) deadline.progress();
                   existing.argumentsJson += asStr(delta.partial_json);
                   if (firstVisibleAt === undefined) firstVisibleAt = performance.now();
                   lastVisibleAt = performance.now();
@@ -855,6 +880,7 @@ export async function executeInstrumentedRequest(
                 name: '',
                 argumentsJson: '',
               };
+              if (asStr(data.delta)) deadline.progress();
               existing.argumentsJson += asStr(data.delta);
               toolCallMap.set(idx, existing);
             } else if (type === 'response.output_item.done') {
@@ -872,6 +898,7 @@ export async function executeInstrumentedRequest(
               const resp = asObj(data.response);
               recordMetadata(resp);
               if (resp.usage) rawUsage = mergeUsageRaw(rawUsage, resp.usage);
+              incompleteReason = asStr(asObj(resp.incomplete_details).reason) || undefined;
               finishReason = asStr(resp.status) || type.slice('response.'.length);
               streamCompleted = type === 'response.completed';
               const extracted = extractResponsesOutput(resp);
@@ -899,6 +926,7 @@ export async function executeInstrumentedRequest(
               }
             }
             if (g.toolCalls.length) {
+              deadline.progress();
               for (const tc of g.toolCalls) {
                 const idx = toolCallMap.size;
                 toolCallMap.set(idx, { index: idx, id: tc.id, name: tc.name, argumentsJson: JSON.stringify(tc.args) });
@@ -1014,6 +1042,7 @@ export async function executeInstrumentedRequest(
           });
         } else if (opts.format === 'responses') {
           if (json.usage) rawUsage = mergeUsageRaw(rawUsage, json.usage);
+          incompleteReason = asStr(asObj(json.incomplete_details).reason) || undefined;
           finishReason = asStr(json.status) || undefined;
           const extracted = extractResponsesOutput(json);
           text = extracted.text;
@@ -1036,7 +1065,7 @@ export async function executeInstrumentedRequest(
       error = 'Request aborted';
       errorCategory = 'aborted';
     } else if (timedOut) {
-      error = `Request timed out after ${Math.round(timeoutMs / 1000)}s`;
+      error = 'Request ' + deadline.describe();
       errorCategory = 'timeout';
     } else {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1044,7 +1073,7 @@ export async function executeInstrumentedRequest(
       errorCategory = 'network';
     }
   } finally {
-    if (timer) clearTimeout(timer);
+    deadline.stop();
   }
 
   const totalMs = round2(performance.now() - t0);
@@ -1178,6 +1207,7 @@ export async function executeInstrumentedRequest(
     reasoningText,
     toolCalls: Array.from(toolCallMap.values()).sort((a, b) => a.index - b.index),
     finishReason,
+    incompleteReason,
     stopSequence,
     sseEventTypes,
     sseEvents,

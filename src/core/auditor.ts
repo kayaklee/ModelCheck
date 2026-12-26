@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { DEFAULT_AUDIT_MODEL_CONCURRENCY, resolveModelConcurrency, runWithConcurrency } from './concurrency.js';
 import type {
   ApiFormat,
   AuditConfig,
@@ -7,12 +8,13 @@ import type {
   AuditReport,
   DiscoveredModel,
   HarnessPreflightResult,
+  HttpApiFormat,
   ModelAuditReport,
   ModelDiscoveryResult,
   ProtocolProbeResult,
   ProtocolSurface,
 } from './types.js';
-import { resolveEndpoints, endpointForFormat, normalizeBaseUrl } from './url-resolver.js';
+import { resolveEndpoints, normalizeBaseUrl } from './url-resolver.js';
 import { discoverModels, inferModelFamily } from './model-discovery.js';
 import { detectSystemLocale, pickText } from './locale.js';
 import {
@@ -21,6 +23,7 @@ import {
   HARNESS_DISPLAY_NAMES,
   normalizeHarnessName,
 } from './harness/runner.js';
+import { benchmarkHarness, nativeProtocol } from './harness/benchmark.js';
 import { runHarnessCapabilitySuite } from './harness/suite.js';
 import { loadDubiasBankMeta } from './fingerprint/dubias-core.js';
 import { matchExpectedBankModel } from './fingerprint/expected-model.js';
@@ -28,11 +31,12 @@ import { runAuxiliaryProbes } from './protocol/auxiliary.js';
 import { runModelProtocolSuites } from './protocol/runner.js';
 import { analyzeProviderFingerprint } from './protocol/provider-fingerprint.js';
 import { runAuthenticityAudit } from './fingerprint/authenticity.js';
-import { defaultRoundsForPreset, taskCountForPreset } from './intelligence/anti-degradation.js';
+import { evaluationRounds } from './evaluation-policy.js';
+import { taskCountForPreset } from './intelligence/anti-degradation.js';
 import { runPerformanceBenchmark } from './performance/benchmark.js';
 import { runStabilityAudit } from './stability/runner.js';
 import { runBoundarySuite } from './boundary/runner.js';
-import { executeInstrumentedRequest } from './http-client.js';
+import { requestProtocolSample } from './protocol/availability.js';
 import { gradeFromScore, summarizeUsageLedger, type UsageLedgerEntry } from './stats.js';
 import { runAuditedModelDiagnosis } from './diagnosis.js';
 
@@ -85,7 +89,7 @@ async function detectWorkingFormat(
   if (preferred && preferred !== 'auto') return preferred;
   const endpoints = resolveEndpoints(baseUrl);
   const family = inferModelFamily(model);
-  const candidates: ApiFormat[] =
+  const candidates: HttpApiFormat[] =
     family === 'claude'
       ? ['anthropic', 'openai', 'responses']
       : family === 'gemini'
@@ -95,32 +99,12 @@ async function detectWorkingFormat(
           : ['openai', 'responses', 'anthropic'];
 
   for (const fmt of candidates) {
-    const headers: Record<string, string> = { Accept: 'application/json', ...(extraHeaders ?? {}) };
-    let body: unknown;
-    if (fmt === 'anthropic') {
-      headers['x-api-key'] = apiKey;
-      headers['anthropic-version'] = '2023-06-01';
-      body = { model, max_tokens: 8, messages: [{ role: 'user', content: 'OK' }] };
-    } else if (fmt === 'responses') {
-      headers.Authorization = `Bearer ${apiKey}`;
-      body = { model, input: 'OK', max_output_tokens: 16, store: false };
-    } else if (fmt === 'gemini') {
-      headers['x-goog-api-key'] = apiKey;
-      body = { contents: [{ role: 'user', parts: [{ text: 'OK' }] }], generationConfig: { maxOutputTokens: 8 } };
-    } else {
-      headers.Authorization = `Bearer ${apiKey}`;
-      body = { model, max_tokens: 8, messages: [{ role: 'user', content: 'OK' }] };
-    }
-    const res = await executeInstrumentedRequest({
-      method: 'POST',
-      url: endpointForFormat(endpoints, fmt, model, false),
-      format: fmt,
-      headers,
-      body,
-      apiKeyToRedact: apiKey,
-      timeoutMs: Math.min(timeoutMs, 25_000),
-      signal,
-    });
+    if (signal?.aborted) break;
+    const res = await requestProtocolSample(
+      { endpoints, apiKey, timeoutMs, extraHeaders, signal, prompt: 'OK', maxTokens: fmt === 'responses' ? 16 : 8 },
+      model,
+      fmt,
+    );
     if (res.ok) return fmt;
   }
   return candidates[0];
@@ -165,10 +149,14 @@ export async function runFullAudit(
   const startedAt = new Date().toISOString();
   const t0 = performance.now();
   const preset: AuditPreset = config.preset ?? 'standard';
+  const modelConcurrency = resolveModelConcurrency(config, DEFAULT_AUDIT_MODEL_CONCURRENCY);
   const locale = detectSystemLocale(config.locale);
   const harness = normalizeHarnessName(config.harness);
   const isHarness = Boolean(harness);
   const modules = defaultModulesForPreset(preset, config.modules);
+  if (isHarness && (config.baseUrl || config.apiKey)) {
+    throw new Error(pickText(locale, '本地登录和远程 API 不能同时指定。', 'Choose either local login or remote API credentials.'));
+  }
   if (isHarness) {
     // Local agent harnesses inject their own system prompt, so raw empty-wrapper tokenizer probing is skipped.
     modules.tokenizer = false;
@@ -187,7 +175,7 @@ export async function runFullAudit(
   const dubiasMeta = loadDubiasBankMeta();
 
   let completedSteps = 0;
-  let totalSteps = 2; // discovery + auxiliary baseline
+  let totalSteps = 0; // The model count is known only after discovery.
 
   const emitProgress = (
     phase: AuditProgressEvent['phase'],
@@ -195,7 +183,7 @@ export async function runFullAudit(
     extra?: { model?: string; probeId?: string; detail?: Record<string, unknown>; advance?: boolean },
   ) => {
     if (extra?.advance) completedSteps += 1;
-    const percent = Math.min(99, Math.round((completedSteps / Math.max(1, totalSteps)) * 100));
+    const percent = totalSteps ? Math.min(99, Math.round((completedSteps / totalSteps) * 100)) : 0;
     callbacks.onProgress?.({
       runId,
       timestamp: new Date().toISOString(),
@@ -204,8 +192,8 @@ export async function runFullAudit(
       probeId: extra?.probeId,
       message,
       completedSteps,
-      totalSteps,
-      percent: phase === 'complete' ? 100 : percent,
+      totalSteps: Math.max(completedSteps, totalSteps),
+      percent: phase === 'complete' && !callbacks.signal?.aborted ? 100 : percent,
       detail: extra?.detail,
     });
   };
@@ -323,14 +311,12 @@ export async function runFullAudit(
     : 0;
   const contextTiers = defaultContextTiersForPreset(preset, config.boundary);
   const boundaryPlannedCount = modules.boundary ? contextTiers.length + (isHarness ? 2 : 3) : 0;
-  const antiDegradationRounds = Math.max(
-    1,
-    Math.min(10, Math.round(config.antiDegradationRounds ?? defaultRoundsForPreset(preset))),
-  );
+  const antiDegradationRounds = evaluationRounds(preset, config.antiDegradationRounds);
+  const fingerprintRounds = evaluationRounds(preset, config.fingerprintRounds);
 
   const perModelSteps =
     (modules.protocol ? (isHarness ? 6 : 22) : 0) +
-    (modules.fingerprint ? 4 : 0) +
+    (modules.fingerprint ? 4 * fingerprintRounds : 0) +
     (modules.tokenizer ? 3 : 0) +
     (modules.promptInjection ? (isHarness ? 1 : 4) : 0) +
     (modules.antiDegradation ? antiDegradationRounds * taskCountForPreset(preset) : 0) +
@@ -384,11 +370,9 @@ export async function runFullAudit(
   }
 
   // 3. Per-Model Full Quality Audit
-  const modelReports: ModelAuditReport[] = [];
   const discoveredById = new Map<string, DiscoveredModel>((discovery?.models ?? []).map((m) => [m.id, m]));
 
-  for (const modelId of targetModels) {
-    if (callbacks.signal?.aborted) break;
+  const auditModel = async (modelId: string, signal: AbortSignal) => {
     const modelStart = performance.now();
     const modelStartedAt = new Date().toISOString();
     const modelLedger: UsageLedgerEntry[] = [];
@@ -416,7 +400,7 @@ export async function runFullAudit(
           preset,
           locale,
           timeoutMs,
-          signal: callbacks.signal,
+          signal,
           onProbe: (probe) => {
             emitProgress('protocol', `[${modelId}] harness · ${probe.name} -> ${probe.status.toUpperCase()}`, {
               model: modelId,
@@ -435,7 +419,6 @@ export async function runFullAudit(
             usage: u.usage,
           };
           modelLedger.push(entry);
-          globalLedger.push(entry);
         }
       } else {
         emitProgress(
@@ -455,7 +438,7 @@ export async function runFullAudit(
             includeVisionProbes,
             includeForensicProbes,
             extraHeaders: config.extraHeaders,
-            signal: callbacks.signal,
+            signal,
           },
           targetSurfaces,
           (probe) => {
@@ -476,17 +459,20 @@ export async function runFullAudit(
             usage: u.usage,
           };
           modelLedger.push(entry);
-          globalLedger.push(entry);
         }
       }
     }
 
-    // Choose best verified protocol for authenticity & performance tests
+    // A capability-only audit needs no raw HTTP format probe.
+    const needsHttpFormat = modules.fingerprint || modules.tokenizer || modules.promptInjection ||
+      modules.performance || modules.stability || modules.boundary || willRunSelfDiagnosis;
+    const client = benchmarkHarness(modelId);
+    const taskProtocol = !needsHttpFormat ? (client ? nativeProtocol[client] : 'openai') : undefined;
     const primaryProtocol: ApiFormat = isHarness
       ? 'harness'
       : config.preferredProtocol && config.preferredProtocol !== 'auto'
         ? config.preferredProtocol
-        : protocolSurfacesResult?.bestFormatForModel ??
+        : protocolSurfacesResult?.bestFormatForModel ?? taskProtocol ??
           (await detectWorkingFormat(
             config.baseUrl!,
             config.apiKey!,
@@ -494,14 +480,14 @@ export async function runFullAudit(
             config.preferredProtocol,
             timeoutMs,
             config.extraHeaders,
-            callbacks.signal,
+            signal,
           ));
 
     // 3b. Multi-Layer Authenticity, Prompt Injection & Anti-Degradation Audit
     let authenticityReport: ModelAuditReport['authenticity'];
     if (
       (modules.fingerprint || modules.tokenizer || modules.promptInjection || modules.antiDegradation) &&
-      !callbacks.signal?.aborted
+      !signal.aborted
     ) {
       const auth = await runAuthenticityAudit({
         baseUrl: config.baseUrl,
@@ -519,11 +505,13 @@ export async function runFullAudit(
         antiDegradationPreset: preset,
         quickAntiDegradation: preset === 'quick',
         antiDegradationRounds,
+        fingerprintRounds,
+        questionMode: config.questionMode,
         protocolForensics:
           protocolSurfacesResult?.forensics ??
           (harnessSuiteResult ? { reportedModelsObserved: harnessSuiteResult.observedModels } : undefined),
-        timeoutMs,
-        signal: callbacks.signal,
+        timeoutMs: config.timeoutMs,
+        signal,
         extraHeaders: config.extraHeaders,
         onProgress: (phase, msg) =>
           emitProgress(phase, `[${modelId}] ${msg}`, { model: modelId, advance: true }),
@@ -539,13 +527,12 @@ export async function runFullAudit(
           usage: u.usage,
         };
         modelLedger.push(entry);
-        globalLedger.push(entry);
       }
     }
 
     // 3c. Streaming Latency (TTFT / TPOT / ITL / TPS) Benchmark
     let performanceReport: ModelAuditReport['performance'];
-    if (modules.performance && !callbacks.signal?.aborted) {
+    if (modules.performance && !signal.aborted) {
       const sampleCount = config.benchmarkSamples ?? (preset === 'quick' ? 3 : preset === 'deep' ? 6 : 4);
       emitProgress(
         'performance',
@@ -565,7 +552,7 @@ export async function runFullAudit(
         format: primaryProtocol,
         samples: sampleCount,
         timeoutMs,
-        signal: callbacks.signal,
+        signal,
         extraHeaders: config.extraHeaders,
         onSample: (sample) =>
           emitProgress(
@@ -586,13 +573,12 @@ export async function runFullAudit(
           usage: u.usage,
         };
         modelLedger.push(entry);
-        globalLedger.push(entry);
       }
     }
 
     // 3d. API Stability & Concurrency Burst Stress Audit
     let stabilityReport: ModelAuditReport['stability'];
-    if (modules.stability && !callbacks.signal?.aborted) {
+    if (modules.stability && !signal.aborted) {
       emitProgress(
         'stability',
         pickText(
@@ -614,8 +600,8 @@ export async function runFullAudit(
         burstWaves: stabilityCfg.burstWaves,
         concurrency: stabilityCfg.concurrency,
         intervalMs: stabilityCfg.intervalMs,
-        timeoutMs: Math.min(timeoutMs, 60_000),
-        signal: callbacks.signal,
+        timeoutMs,
+        signal,
         extraHeaders: config.extraHeaders,
         onProbe: (probe, total) =>
           emitProgress(
@@ -636,13 +622,12 @@ export async function runFullAudit(
           usage: u.usage,
         };
         modelLedger.push(entry);
-        globalLedger.push(entry);
       }
     }
 
     // 3e. Boundary & Extreme Edge-Case Suite (Stepped Long Context, Timeout Recovery, Truncation, Unicode)
     let boundaryReport: ModelAuditReport['boundary'];
-    if (modules.boundary && !callbacks.signal?.aborted) {
+    if (modules.boundary && !signal.aborted) {
       emitProgress(
         'boundary',
         pickText(
@@ -661,8 +646,8 @@ export async function runFullAudit(
         model: modelId,
         format: primaryProtocol,
         contextTiers,
-        timeoutMs,
-        signal: callbacks.signal,
+        timeoutMs: config.timeoutMs,
+        signal,
         extraHeaders: config.extraHeaders,
         onProgress: (msg) => emitProgress('boundary', `[${modelId}] ${msg}`, { model: modelId, advance: true }),
       });
@@ -677,7 +662,6 @@ export async function runFullAudit(
           usage: u.usage,
         };
         modelLedger.push(entry);
-        globalLedger.push(entry);
       }
     }
 
@@ -751,12 +735,15 @@ export async function runFullAudit(
     };
 
     const overallScore = computeModelOverallScore(partialReport);
-    modelReports.push({
-      ...partialReport,
-      overallScore,
-      overallGrade: gradeFromScore(overallScore),
-    });
-  }
+    return {
+      report: { ...partialReport, overallScore, overallGrade: gradeFromScore(overallScore) },
+      ledger: modelLedger,
+    };
+  };
+
+  const results = await runWithConcurrency(targetModels, modelConcurrency, callbacks.signal, auditModel);
+  // Report and billing order must follow selection order even if a later model finishes first.
+  for (const { ledger } of results) globalLedger.push(...ledger);
 
   const sanitizedBaseUrl = harness
     ? `harness://${harness}`
@@ -776,7 +763,8 @@ export async function runFullAudit(
     status: callbacks.signal?.aborted ? 'cancelled' : 'completed',
     discovery,
     auxiliaryProbes,
-    models: modelReports,
+    modelConcurrency: Math.min(modelConcurrency, targetModels.length),
+    models: results.map(({ report }) => report),
     totalUsage: summarizeUsageLedger(globalLedger, undefined, locale),
   };
 
@@ -789,22 +777,32 @@ export async function runFullAudit(
       harnessBinaryPath: harnessPreflight?.binaryPath,
       diagnosisModel: config.diagnosisModel,
       locale,
-      timeoutMs,
+      timeoutMs: config.timeoutMs,
       signal: callbacks.signal,
       extraHeaders: config.extraHeaders,
       onProgress: (msg) => emitProgress('diagnosis', msg, { advance: true }),
     });
+    for (const attempt of report.diagnosis.analysisAttempts ?? []) {
+      globalLedger.push({
+        module: 'diagnosis', model: config.diagnosisModel ?? report.diagnosis.analyzerModel,
+        label: 'diagnosis', usage: attempt.usage, success: attempt.outcome === 'completed',
+      });
+    }
+    report.totalUsage = summarizeUsageLedger(globalLedger, undefined, locale);
+    if (callbacks.signal?.aborted) report.status = 'cancelled';
     report.finishedAt = new Date().toISOString();
     report.durationMs = Math.round(performance.now() - t0);
   }
 
   emitProgress(
     'complete',
-    pickText(
-      locale,
-      `检测完成！总耗时 ${(report.durationMs / 1000).toFixed(1)}s，总消耗 ${report.totalUsage.totalTokens} tokens`,
-      `Audit complete! Duration ${(report.durationMs / 1000).toFixed(1)}s, total usage ${report.totalUsage.totalTokens} tokens`,
-    ),
+    report.status === 'cancelled'
+      ? pickText(locale, '检测已取消。', 'Audit cancelled.')
+      : pickText(
+          locale,
+          `检测完成！总耗时 ${(report.durationMs / 1000).toFixed(1)}s，总消耗 ${report.totalUsage.totalTokens} tokens`,
+          `Audit complete! Duration ${(report.durationMs / 1000).toFixed(1)}s, total usage ${report.totalUsage.totalTokens} tokens`,
+        ),
   );
   return report;
 }

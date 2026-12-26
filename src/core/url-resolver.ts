@@ -37,12 +37,12 @@ export function normalizeBaseUrl(rawBaseUrl: string): URL {
   if (!trimmed) {
     throw new Error('Base URL is required.');
   }
-  const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  const withScheme = /^[a-z][a-z\d+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
   let url: URL;
   try {
     url = new URL(withScheme);
   } catch {
-    throw new Error(`Invalid Base URL: ${rawBaseUrl}`);
+    throw new Error('Invalid Base URL.');
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new Error('Base URL must use http:// or https://');

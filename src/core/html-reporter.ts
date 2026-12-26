@@ -1,3 +1,4 @@
+import { mountRoundReport, readingPoints, roundReportCss } from './report-rounds.js';
 import { detectSystemLocale, type ReportLocale } from './locale.js';
 import type { AuditReport } from './types.js';
 
@@ -308,130 +309,9 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
     background: var(--muted-soft); color: var(--fg-2);
   }
   /* Layer 4 Score & Empirical Reference Benchmark Calibration Card */
-  .deg-hero {
-    background: var(--surface-2);
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    padding: 12px 14px;
-    margin-bottom: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-  .deg-hero-top {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-  }
-  .deg-score-big {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    flex-shrink: 0;
-  }
-  .deg-score-num {
-    font-family: var(--mono);
-    font-size: 28px;
-    font-weight: 800;
-    line-height: 1;
-  }
-  .deg-ruler-wrap {
-    position: relative;
-    padding: 20px 2px 16px;
-  }
-  .deg-ruler-track {
-    position: relative;
-    height: 10px;
-    border-radius: 999px;
-    overflow: hidden;
-    display: flex;
-    background: var(--border);
-  }
-  .deg-zone-weak { width: 38%; background: color-mix(in srgb, var(--fail) 35%, transparent); }
-  .deg-zone-light { width: 17%; background: color-mix(in srgb, var(--warn) 38%, transparent); }
-  .deg-zone-strong { width: 15%; background: color-mix(in srgb, var(--accent) 40%, transparent); }
-  .deg-zone-frontier { width: 30%; background: color-mix(in srgb, var(--ok) 42%, transparent); }
-  .deg-ruler-dot {
-    position: absolute;
-    top: 21px;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--surface);
-    border: 2px solid var(--muted);
-    transform: translateX(-50%);
-    z-index: 2;
-  }
-  .deg-ruler-dot.is-closest {
-    border-color: var(--accent);
-    background: var(--accent);
-    width: 10px;
-    height: 10px;
-    top: 20px;
-  }
-  .deg-ruler-pin {
-    position: absolute;
-    top: 0;
-    transform: translateX(-50%);
-    z-index: 3;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-  }
-  .deg-ruler-pin-lbl {
-    font-family: var(--mono);
-    font-size: 10.5px;
-    font-weight: 800;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: var(--accent);
-    color: #fff;
-    white-space: nowrap;
-  }
-  .deg-ruler-pin-stem {
-    width: 2px;
-    height: 13px;
-    background: var(--accent);
-  }
-  .deg-ruler-ticks {
-    display: flex;
-    justify-content: space-between;
-    font-family: var(--mono);
-    font-size: 10px;
-    color: var(--muted);
-    margin-top: 4px;
-  }
-  .deg-ref-grid {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .deg-ref-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 8px;
-    border-radius: 7px;
-    border: 1px solid var(--border);
-    background: var(--surface);
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--fg-2);
-  }
-  .deg-ref-chip.is-closest {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-    color: var(--fg);
-    font-weight: 700;
-  }
-  .deg-ref-chip.is-current {
-    border-color: var(--ok);
-    background: var(--ok-soft);
-    color: var(--ok);
-    font-weight: 800;
-  }
+  ${roundReportCss}
+  .diag-box ul { padding-left: 1.35em; margin: 3px 0; }
+  .diag-box summary { cursor: pointer; }
   .diag-recs {
     margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--fg-2); line-height: 1.65;
   }
@@ -687,24 +567,6 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
     background: #f8fafd !important;
     break-inside: avoid;
     page-break-inside: avoid;
-  }
-  html[data-print-mode="1"] .deg-hero {
-    background: #ffffff !important;
-    border: 1px solid #cbd5e1 !important;
-    break-inside: avoid;
-    page-break-inside: avoid;
-  }
-  html[data-print-mode="1"] .deg-ref-chip {
-    background: #f8fafc !important;
-    border-color: #cbd5e1 !important;
-  }
-  html[data-print-mode="1"] .deg-ref-chip.is-closest {
-    background: #eff6ff !important;
-    border-color: #2563eb !important;
-  }
-  html[data-print-mode="1"] .deg-ref-chip.is-current {
-    background: #ecfdf5 !important;
-    border-color: #16a34a !important;
   }
   html[data-print-mode="1"] .kpi-grid {
     grid-template-columns: repeat(3, 1fr) !important;
@@ -964,6 +826,10 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
   const root = document.getElementById('app-root');
   const tooltip = document.getElementById('mc-tooltip');
   const PRINT_MODE = document.documentElement.getAttribute('data-print-mode') === '1';
+  // Also support development builds where esbuild preserves function names.
+  const __name = (value) => value;
+  const mountRoundReport = ${mountRoundReport.toString()};
+  const readingPoints = ${readingPoints.toString()};
   let LANG = document.documentElement.getAttribute('data-locale') === 'en' ? 'en' : 'zh';
 
   const I18N = {
@@ -983,6 +849,7 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       targetEndpoint: '目标接口',
       targetHarness: '本地 Harness',
       preset: '预设',
+      modelConcurrency: '模型并发上限',
       duration: '耗时',
       generatedAt: '生成时间',
       harnessEnvTitle: '本地 Harness 环境与登录认证预检',
@@ -1011,9 +878,9 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       diagSrcAgent: '当前 Agent 深度分析',
       diagSrcModel: '被测模型自分析',
       diagSrcRule: '规则聚类兜底',
-      diagRootCause: '根因分析',
-      diagImpact: '业务影响',
-      diagRec: '改进建议',
+      diagRootCause: '发现了什么',
+      diagImpact: '有什么影响',
+      diagRec: '建议怎么做',
       diagAffected: '涉及项',
       diagKeyRecs: '优先行动建议',
       diagRecProto: '推荐协议',
@@ -1112,10 +979,10 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       authDisabled: '本次审计未启用真实性与防降智检测模块。',
       auth4Layer: '4 维交叉真实性判定',
       confidenceIndex: '综合可信指数',
-      layer1Title: 'Layer 1 · Dubias 84 模型行为指纹',
+      layer1Title: 'Layer 1 · Dubias 模型行为指纹',
       expectedClass: '预期类',
       validSamples: '有效样本',
-      mtOpenSetTitle: 'ModelTrace v6 开集检验 (22 模型库)',
+      mtOpenSetTitle: 'ModelTrace v6 开集检验',
       unknownProb: '未知/库外概率',
       layer2Title: 'Layer 2 · 自适应贝叶斯分词器探针',
       tokResult: '识别结果',
@@ -1135,32 +1002,13 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       timesUnit: '次',
       layer4Title: 'Layer 4 · 权威基准能力分级与防降智评估 (程序化判分)',
       degTierLabels: {
-        frontier: '旗舰档位 Frontier',
-        strong: '强力中杯 Strong',
-        lightweight: '轻量档位 Lightweight',
-        degraded_or_weak: '疑似降智 / 弱模型',
+        frontier: '旗舰',
+        strong: '强力',
+        lightweight: '轻量',
+        degraded_or_weak: '基础档位',
       },
-      degPillarTitle: 'MECE 能力维度拆解',
+      degPillarTitle: '各项能力得分',
       degWeight: '权重',
-      degSourceCol: '权威基准来源',
-      degScoreLabel: '综合能力评分',
-      degBenchRefTitle: '参考模型（{n} 条实测参考分）',
-      degCurrentBadge: '当前模型',
-      degClosestTag: '最接近',
-      degZoneWeak: '0–38 弱模/降智',
-      degZoneLight: '38–55 轻量',
-      degZoneStrong: '55–70 强力中杯',
-      degZoneFrontier: '70–100 旗舰',
-      degSessionProb: 'Session 降智概率',
-      degTaskFailRate: '任务级失效率',
-      degScoreSpread: '跨 Session 得分稳定性',
-      degSessionsOverview: '各独立 Session 结果',
-      degIntermittentBadge: '🚨 疑似间歇性/混合池降智',
-      degStableAcross: '跨 Session 稳定',
-      degPassRate: '多轮通过率',
-      degScoreRange: '均分 / 区间',
-      degSessionCol: 'Session',
-      degProbShort: '降智率',
       colTask: '评测任务',
       colScore: '得分',
       colReasoning: '思考链',
@@ -1338,6 +1186,7 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       targetEndpoint: 'Target Endpoint',
       targetHarness: 'Local Harness',
       preset: 'Preset',
+      modelConcurrency: 'Model concurrency limit',
       duration: 'Duration',
       generatedAt: 'Generated',
       harnessEnvTitle: 'Local Harness Environment & Authentication Pre-flight',
@@ -1467,10 +1316,10 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       authDisabled: 'Authenticity and anti-degradation modules were not enabled for this audit.',
       auth4Layer: '4-Layer Cross-Verified Authenticity Verdict',
       confidenceIndex: 'Confidence Score',
-      layer1Title: 'Layer 1 · Dubias 84-Model Behavioral Fingerprint',
+      layer1Title: 'Layer 1 · Dubias Behavioral Fingerprint',
       expectedClass: 'Expected Class',
       validSamples: 'Valid Samples',
-      mtOpenSetTitle: 'ModelTrace v6 Open-Set Verification (22-Model Bank)',
+      mtOpenSetTitle: 'ModelTrace v6 Open-Set Verification',
       unknownProb: 'Open-Set Unknown Prob',
       layer2Title: 'Layer 2 · Adaptive Bayesian Tokenizer Probe',
       tokResult: 'Identified Tokenizer',
@@ -1493,29 +1342,10 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
         frontier: 'Frontier Tier',
         strong: 'Strong Mid-Tier',
         lightweight: 'Lightweight Tier',
-        degraded_or_weak: 'Degraded / Weak',
+        degraded_or_weak: 'Basic',
       },
       degPillarTitle: 'MECE Capability Pillar Breakdown',
       degWeight: 'Weight',
-      degSourceCol: 'Benchmark Source',
-      degScoreLabel: 'Capability Score',
-      degBenchRefTitle: 'Reference models ({n} measured scores)',
-      degCurrentBadge: 'Audited',
-      degClosestTag: 'Closest',
-      degZoneWeak: '0–38 Weak/Deg',
-      degZoneLight: '38–55 Light',
-      degZoneStrong: '55–70 Strong',
-      degZoneFrontier: '70–100 Frontier',
-      degSessionProb: 'Session Degradation Prob',
-      degTaskFailRate: 'Task-Level Failure Rate',
-      degScoreSpread: 'Cross-Session Stability',
-      degSessionsOverview: 'Independent Session Outcomes',
-      degIntermittentBadge: '🚨 Intermittent / Mixed-Pool Downgrade',
-      degStableAcross: 'Consistent Across Sessions',
-      degPassRate: 'Pass Rate',
-      degScoreRange: 'Mean / Range',
-      degSessionCol: 'Session',
-      degProbShort: 'Deg Prob',
       colTask: 'Benchmark Task',
       colScore: 'Score',
       colReasoning: 'Reasoning',
@@ -1838,6 +1668,7 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
           '<div class="mono" style="font-size:8pt;opacity:0.86;margin-top:3px">' +
             esc((isHarness ? t.targetHarness : t.targetEndpoint) + ': ' + targetText) +
             ' · ' + esc(t.preset + ': ' + report.preset) +
+            (report.models.length > 1 && report.modelConcurrency ? ' · ' + esc(t.modelConcurrency + ' ' + report.modelConcurrency) : '') +
             ' · ' + esc(t.duration + ': ' + (report.durationMs / 1000).toFixed(1) + 's') +
             ' · ' + esc((report.finishedAt || report.createdAt || '').replace('T', ' ').slice(0, 19)) +
           '</div>' +
@@ -1948,6 +1779,11 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
         '</div>'
       : '';
 
+    const bulletList = (items) => '<ul>' + items.map(p => '<li>' + esc(p) + '</li>').join('') + '</ul>';
+    const readingText = (value) => {
+      const points = readingPoints(value);
+      return points.length > 1 ? bulletList(points) : esc(points[0] || '');
+    };
     const renderDiagnosisHtml = () => {
       const d = report.diagnosis;
       if (!d) {
@@ -1999,7 +1835,7 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
                   '<span class="pill ' + (readinessPillCls[h.readiness] || 'pill-muted') + '">' + esc(t.diagReadiness[h.readiness] || h.readiness) + '</span>' +
                 '</div>' +
                 (h.recommendedProtocol ? '<div class="xs muted mono" style="margin-top:3px">' + esc(t.diagRecProto) + ': <strong>' + esc(h.recommendedProtocol) + '</strong></div>' : '') +
-                '<div class="xs" style="color:var(--fg-2);margin-top:4px;line-height:1.5">' + esc(h.summary) + '</div>' +
+                '<div class="xs" style="color:var(--fg-2);margin-top:4px;line-height:1.5">' + readingText(h.summary) + '</div>' +
               '</div>'
             ).join('') +
           '</div>'
@@ -2023,15 +1859,14 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
                       : '') +
                   '</div>' +
                   '<div class="diag-grid">' +
-                    '<div class="diag-field"><div class="diag-field-lbl">' + esc(t.diagRootCause) + '</div><div>' + esc(iss.rootCause) + '</div></div>' +
-                    '<div class="diag-field"><div class="diag-field-lbl">' + esc(t.diagImpact) + '</div><div>' + esc(iss.impact) + '</div></div>' +
-                    '<div class="diag-field"><div class="diag-field-lbl">' + esc(t.diagRec) + '</div><div>' + esc(iss.recommendation) + '</div></div>' +
+                    '<div class="diag-field"><div class="diag-field-lbl">' + esc(t.diagRootCause) + '</div><div>' + readingText(iss.rootCause) + '</div></div>' +
+                    '<div class="diag-field"><div class="diag-field-lbl">' + esc(t.diagImpact) + '</div><div>' + readingText(iss.impact) + '</div></div>' +
+                    '<div class="diag-field"><div class="diag-field-lbl">' + esc(t.diagRec) + '</div><div>' + readingText(iss.recommendation) + '</div></div>' +
                   '</div>' +
                   ((iss.affectedItems || []).length > 0
-                    ? '<div class="diag-tags"><span class="xs muted" style="margin-right:4px">' + esc(t.diagAffected) + ':</span>' +
-                        iss.affectedItems.slice(0, 16).map((a) => '<span class="diag-tag">' + esc(a) + '</span>').join('') +
-                        (iss.affectedItems.length > 16 ? '<span class="diag-tag">+' + (iss.affectedItems.length - 16) + '</span>' : '') +
-                      '</div>'
+                    ? '<details' + (PRINT_MODE ? ' open' : '') + '><summary class="xs muted">' + esc(t.diagAffected) + ' (' + iss.affectedItems.length + ')</summary><div class="diag-tags">' +
+                        iss.affectedItems.map((a) => '<span class="diag-tag">' + esc(a) + '</span>').join('') +
+                      '</div></details>'
                     : '') +
                 '</div>'
               );
@@ -2056,11 +1891,12 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
             '</div>' +
             '<span class="xs muted mono">' + (d.issues || []).length + ' ' + esc(LANG === 'zh' ? '项分析条目' : 'analyzed item(s)') + '</span>' +
           '</div>' +
-          '<p class="diag-summary-text">' + esc(d.executiveSummary) + '</p>' +
+          '<div class="diag-summary-text">' + readingText(d.executiveSummary) +
+            (d.summaryPoints?.length ? bulletList(d.summaryPoints) : '') + '</div>' +
           (d.fallbackReason ? '<div class="xs muted">ℹ️ ' + esc(d.fallbackReason) + '</div>' : '') +
+          keyRecsHtml +
           highlightsHtml +
           issuesHtml +
-          keyRecsHtml +
         '</div>'
       );
     };
@@ -2075,6 +1911,7 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
               '<div class="small muted mono" style="margin-top:4px">' +
                 esc((hp ? t.targetHarness : t.targetEndpoint) + ': ' + (hp ? hp.displayName + ' (' + report.baseUrl + ')' : report.baseUrl)) +
                 ' · ' + esc(t.preset + ': ' + report.preset) +
+                (report.models.length > 1 && report.modelConcurrency ? ' · ' + esc(t.modelConcurrency + ' ' + report.modelConcurrency) : '') +
                 ' · ' + esc(t.duration + ': ' + (report.durationMs / 1000).toFixed(1) + 's') +
                 ' · ' + esc(t.generatedAt + ': ' + (report.finishedAt || report.createdAt || '').replace('T', ' ').slice(0, 19)) +
               '</div>' +
@@ -2207,14 +2044,14 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       const tpsVal = pf?.tokensPerSecond?.p50;
 
       const closestRefName = auth?.antiDegradation?.benchmarkComparison?.closestAnchors?.[0]?.model;
-      const degLine = auth?.antiDegradation
-        ? t.antiDegShort + ' ' + auth.antiDegradation.overallScore + '/100' +
+      const ability = auth?.antiDegradation;
+      const degLine = ability
+        ? t.antiDegShort + ' ' + (ability.overallScore == null ? (LANG === 'zh' ? '数据不足' : 'Not enough data') : ability.overallScore + '/100') +
           (closestRefName ? ' (≈ ' + closestRefName + ')' : '') +
-          ((auth.antiDegradation.sessionCount || 1) > 1
-            ? ' · ' + t.degProbShort + ' ' + (auth.antiDegradation.degradationProbabilityPct ?? 0) + '% (' + auth.antiDegradation.sessionCount + 'S)'
-            : ' (' + auth.antiDegradation.passedCount + '/' + auth.antiDegradation.totalCount + ')')
+          (ability.validCount == null ? '' : ' · ' + (LANG === 'zh' ? '可评分 ' : 'Scored ') + ability.validCount + '/' + ability.plannedCount) +
+          ' · ' + (ability.sessionCount ?? 1) + (LANG === 'zh' ? ' 轮' : ' rounds')
         : '';
-      const fpLine = auth?.dubias
+      const fpLine = auth?.dubias?.prediction
         ? 'Top-1: ' + auth.dubias.prediction + ' (' + fmtPct(auth.dubias.probability, true) + ')'
         : '';
 
@@ -2630,9 +2467,9 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
     const vCls = VERDICT_CLS[auth.overallVerdict] || 'pill-muted';
     const vLabel = t.verdicts[auth.overallVerdict] || t.verdicts.uncertain;
 
-    const dubiasBars = (auth.dubias?.topCandidates || []).slice(0, 6).map((c, idx) => {
+    const dubiasBars = (result) => (result.topCandidates || []).slice(0, 6).map((c, idx) => {
       const pct = c.probability !== null ? Math.round(c.probability * 1000) / 10 : 0;
-      const barCls = idx === 0 && auth.dubias.expectedMatch === 'match' ? 'bar-fill-ok' : idx === 0 && auth.dubias.expectedMatch === 'mismatch' ? 'bar-fill-fail' : '';
+      const barCls = idx === 0 && result.expectedMatch === 'match' ? 'bar-fill-ok' : idx === 0 && result.expectedMatch === 'mismatch' ? 'bar-fill-fail' : '';
       return (
         '<div class="bar-row">' +
           '<span class="mono xs">' + (idx + 1) + '. ' + esc(c.model) + '</span>' +
@@ -2641,6 +2478,20 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
         '</div>'
       );
     }).join('');
+
+    const dubiasRounds = (auth.fingerprintSummary?.rounds || []).filter(r => r.dubias);
+    const dubiasEvidence = auth.dubias
+      ? '<div class="xs muted mono" style="margin-bottom:6px">' + esc(t.expectedClass) + ': ' +
+        esc(auth.dubias.expectedCategory || t.notInBank) + ' · ' + esc(t.validSamples) + ': ' +
+        auth.dubias.usedOutputs + '</div>' + dubiasBars(auth.dubias)
+      : dubiasRounds.length
+        ? '<p class="xs muted">' + (LANG === 'zh' ? '未过半。以下分别显示各轮候选，概率仅适用于该轮。'
+          : 'No majority. Candidate probabilities apply to individual rounds only.') + '</p>' +
+          dubiasRounds.map(r => '<div class="small" style="margin:12px 0 5px">' +
+            (LANG === 'zh' ? '第 ' + r.round + ' 轮' : 'Round ' + r.round) + ' · ' +
+            esc(t.validSamples) + ' ' + r.acceptedCount + '/3</div>' + dubiasBars(r.dubias)).join('')
+        : '<div class="xs muted">' + esc(auth.fingerprintSummary
+          ? (LANG === 'zh' ? '没有收齐 3 份有效样本的轮次' : 'No round had three valid samples') : t.notRun) + '</div>';
 
     const mt = auth.modelTraceOpenSet;
     const tok = auth.tokenizer;
@@ -2722,14 +2573,20 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       return (
         '<tr class="probe-row" data-toggle-probe="' + tid + '">' +
           '<td style="font-weight:600">' + (PRINT_MODE ? '' : '▸ ') + sessionBadge + esc(task.name) + sourceBadge + '</td>' +
-          '<td class="mono right nowrap">' + task.score + '/100</td>' +
-          '<td><span class="pill ' + (task.passed ? 'pill-ok' : 'pill-fail') + '">' + (task.passed ? 'PASS' : 'FAIL') + '</span></td>' +
+          '<td class="mono right nowrap">' + (task.score == null ? '—' : task.score + '/100') + '</td>' +
+          '<td><span class="pill ' + (task.score == null ? 'pill-muted' : task.passed ? 'pill-ok' : 'pill-fail') + '">' +
+            (task.score == null ? (LANG === 'zh' ? '未计分' : 'N/A') : task.passed ? 'PASS' : 'FAIL') + '</span></td>' +
           '<td class="mono right nowrap">' + Math.round(task.latencyMs) + ' ms</td>' +
           '<td class="center">' + (task.reasoningObserved ? '<span class="pill pill-purple">' + esc(t.hasReasoning) + '</span>' : '<span class="muted xs">-</span>') + '</td>' +
-          '<td class="xs muted">' + esc(task.diagnostic || task.error || '-') + '</td>' +
+          '<td class="xs muted">' + esc(task.diagnostic || task.error || '-') +
+            (task.attempts?.length > 1 ? ' · ' + (LANG === 'zh' ? '重试 ' : 'Retries ') + (task.attempts.length - 1) : '') + '</td>' +
         '</tr>' +
         '<tr class="probe-detail-row' + (PRINT_MODE ? ' print-open' : '') + '" id="detail-' + tid + '"><td colspan="6">' +
           '<div class="evidence-box">' +
+            (task.attempts || []).map((a,i) => '<div class="xs mono">#' + (i+1) +
+              (a.maxTokens ? ' · max ' + a.maxTokens : '') + ' · ' + esc(a.outcome) +
+              (a.finishReason ? ' (' + esc(a.finishReason) + ')' : '') + ' · ' + Math.round(a.latencyMs) + ' ms · ' +
+              (a.usage?.outputTokens ?? '—') + ' tokens' + (a.error ? ' · ' + esc(a.error) : '') + '</div>').join('') +
             '<div class="assertion-grid">' +
               (task.assertions || []).map((a) =>
                 '<div class="assertion-item">' +
@@ -2745,151 +2602,9 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
       );
     }).join('');
 
-    const degMultiSessionHtml = deg && (deg.sessionCount || 0) >= 1
+    const roundPanel = (kind) => '<div data-rounds="' + kind + '" data-model-index="' + modelIdx + '"></div>';
+    const degMultiSessionHtml = deg
       ? (function () {
-          const sCount = deg.sessionCount || 1;
-          const degProb = deg.degradationProbabilityPct ?? 0;
-          const sCi = deg.sessionDegradationCi95 || [0, 0];
-          const tFail = deg.taskDegradationRatePct ?? 0;
-          const tCi = deg.taskDegradationCi95 || [0, 0];
-          const probColor = degProb === 0 ? 'var(--ok)' : degProb <= 35 ? 'var(--warn)' : 'var(--fail)';
-          const sessionPills = (deg.sessions || []).map((s) =>
-            '<span class="pill ' + (s.degraded ? 'pill-fail' : 'pill-ok') + ' mono" title="' + esc(s.sessionId) + '">' +
-              'S' + s.sessionIndex + ': ' + s.score + (s.degraded ? ' ⚠️' : ' ✓') + ' (' + s.passedCount + '/' + s.totalCount + ')' +
-            '</span>'
-          ).join(' ');
-          const aggTable = sCount > 1 && (deg.taskAggregates || []).length > 0
-            ? '<div class="table-wrap" style="margin-bottom:10px">' +
-                '<table>' +
-                  '<thead><tr><th>' + esc(t.colTask) + '</th><th class="right">' + esc(t.degPassRate) + '</th><th class="right">' + esc(t.degTaskFailRate) + '</th><th class="right">' + esc(t.degScoreRange) + '</th><th class="right">' + esc(t.colReasoning) + '</th></tr></thead>' +
-                  '<tbody>' +
-                    deg.taskAggregates.map((agg) =>
-                      '<tr>' +
-                        '<td style="font-weight:600">' + esc(agg.name) + '</td>' +
-                        '<td class="right mono nowrap"><span class="pill ' + (agg.passRatePct >= 80 ? 'pill-ok' : agg.passRatePct >= 50 ? 'pill-warn' : 'pill-fail') + '">' + agg.passedRuns + '/' + agg.runs + ' (' + agg.passRatePct + '%)</span></td>' +
-                        '<td class="right mono nowrap" style="color:' + (agg.degradationRatePct > 0 ? 'var(--fail)' : 'var(--ok)') + '">' + agg.degradationRatePct + '%</td>' +
-                        '<td class="right mono nowrap">' + agg.meanScore + ' (' + agg.minScore + '–' + agg.maxScore + ')</td>' +
-                        '<td class="right mono nowrap">' + agg.reasoningRatePct + '%</td>' +
-                      '</tr>'
-                    ).join('') +
-                  '</tbody>' +
-                '</table>' +
-              '</div>'
-            : '';
-          const fallbackAnchors = [
-            { model: 'gpt-6.3-astra (high)', score: 80.5, tier: 'frontier' },
-            { model: 'gpt-6.3-astra', score: 76.5, tier: 'frontier' },
-            { model: 'claude-opus-5.5', score: 72.4, tier: 'frontier' },
-            { model: 'gpt-6.2-sol', score: 68.0, tier: 'strong' },
-            { model: 'claude-sonnet-5.5', score: 57.9, tier: 'strong' },
-            { model: 'claude-fable-5.2', score: 49.5, tier: 'lightweight' },
-            { model: 'claude-haiku-5.5', score: 39.4, tier: 'lightweight' },
-            { model: 'gpt-6-luna', score: 31.6, tier: 'degraded_or_weak' },
-          ];
-          const cmp = deg.benchmarkComparison || (function () {
-            const sc = deg.overallScore;
-            const sorted = [...fallbackAnchors].sort((a, b) => Math.abs(a.score - sc) - Math.abs(b.score - sc));
-            const closest = sorted.filter((a, idx) => idx === 0 || Math.abs(a.score - sc) <= 5.5).slice(0, 2);
-            return {
-              presetBasis: deg.presetUsed || 'standard',
-              closestAnchors: closest,
-              positionSummary: (LOCALE === 'zh'
-                ? '当前得分 ' + sc + '/100，最接近实测基准 ' + closest[0].model + ' (' + closest[0].score + ')。'
-                : 'Score ' + sc + '/100 is closest to calibrated reference ' + closest[0].model + ' (' + closest[0].score + ').'),
-              anchors: fallbackAnchors,
-            };
-          })();
-          const closestNames = new Set((cmp.closestAnchors || []).map((a) => a.model));
-          const anchorsDesc = [...(cmp.anchors || [])].sort((a, b) => b.score - a.score);
-          const localizedPosSummary = (function () {
-            if (!anchorsDesc.length) return cmp.positionSummary || '';
-            const sc = deg.overallScore;
-            const top = anchorsDesc[0];
-            const bottom = anchorsDesc[anchorsDesc.length - 1];
-            const nearest = (cmp.closestAnchors && cmp.closestAnchors[0]) || anchorsDesc[0];
-            let upper = null;
-            let lower = null;
-            for (const a of anchorsDesc) {
-              if (a.score >= sc) upper = a;
-              else if (!lower) lower = a;
-            }
-            if (LOCALE === 'en') {
-              if (sc >= top.score) return 'Score ' + sc + '/100 meets or exceeds top calibrated reference ' + top.model + ' (' + top.score + ') in the Frontier tier.';
-              if (sc <= bottom.score) return 'Score ' + sc + '/100 is at or below lowest calibrated reference ' + bottom.model + ' (' + bottom.score + '), indicating lightweight or degraded performance.';
-              if (upper && lower) {
-                return Math.abs(sc - nearest.score) <= 2.5
-                  ? 'Score ' + sc + '/100 closely matches calibrated reference ' + nearest.model + ' (' + nearest.score + ') (between ' + lower.model + ' ' + lower.score + ' and ' + upper.model + ' ' + upper.score + ').'
-                  : 'Score ' + sc + '/100 falls between calibrated references ' + lower.model + ' (' + lower.score + ') and ' + upper.model + ' (' + upper.score + '), closest to ' + nearest.model + ' (' + nearest.score + ').';
-              }
-              return 'Score ' + sc + '/100 is closest to calibrated reference ' + nearest.model + ' (' + nearest.score + ').';
-            }
-            if (sc >= top.score) return '当前得分 ' + sc + '/100，达到或超过标定基准上限 ' + top.model + ' (' + top.score + ')，处于顶级旗舰区间。';
-            if (sc <= bottom.score) return '当前得分 ' + sc + '/100，持平或低于最低标定基准 ' + bottom.model + ' (' + bottom.score + ')，处于轻量弱模或明显降智区间。';
-            if (upper && lower) {
-              return Math.abs(sc - nearest.score) <= 2.5
-                ? '当前得分 ' + sc + '/100，与实测基准 ' + nearest.model + ' (' + nearest.score + ') 高度接近（介于 ' + lower.model + ' ' + lower.score + ' 与 ' + upper.model + ' ' + upper.score + ' 之间）。'
-                : '当前得分 ' + sc + '/100，落于实测基准 ' + lower.model + ' (' + lower.score + ') 与 ' + upper.model + ' (' + upper.score + ') 之间，最接近 ' + nearest.model + ' (' + nearest.score + ')。';
-            }
-            return '当前得分 ' + sc + '/100，最接近实测基准 ' + nearest.model + ' (' + nearest.score + ')。';
-          })();
-          const clampedPinPct = Math.max(4, Math.min(96, deg.overallScore));
-          const scoreHeroColor = deg.overallScore >= 70 ? 'var(--ok)' : deg.overallScore >= 55 ? 'var(--accent)' : deg.overallScore >= 38 ? 'var(--warn)' : 'var(--fail)';
-          const rankedEntries = [
-            ...anchorsDesc.map((a) => ({ kind: 'ref', model: a.model, score: a.score, isClosest: closestNames.has(a.model) })),
-            { kind: 'current', model: t.degCurrentBadge, score: deg.overallScore, isClosest: false },
-          ].sort((a, b) => b.score - a.score || (a.kind === 'current' ? -1 : 1));
-          const benchmarkHeroHtml =
-            '<div class="deg-hero">' +
-              '<div class="deg-hero-top">' +
-                '<div class="deg-score-big">' +
-                  '<span class="deg-score-num" style="color:' + scoreHeroColor + '">' + deg.overallScore + '</span>' +
-                  '<span class="mono muted small">/ 100</span>' +
-                  '<div style="margin-left:4px">' +
-                    '<div class="xs muted">' + esc(t.degScoreLabel) + (deg.suiteName ? ' · ' + esc(deg.suiteName) : '') + '</div>' +
-                    '<div class="small" style="font-weight:600;color:var(--fg);margin-top:2px">' + esc(localizedPosSummary) + '</div>' +
-                  '</div>' +
-                '</div>' +
-              '</div>' +
-              '<div class="deg-ruler-wrap">' +
-                '<div class="deg-ruler-pin" style="left:' + clampedPinPct + '%">' +
-                  '<span class="deg-ruler-pin-lbl">' + esc(t.degCurrentBadge) + ' ' + deg.overallScore + '</span>' +
-                  '<span class="deg-ruler-pin-stem"></span>' +
-                '</div>' +
-                '<div class="deg-ruler-track">' +
-                  '<div class="deg-zone-weak"></div>' +
-                  '<div class="deg-zone-light"></div>' +
-                  '<div class="deg-zone-strong"></div>' +
-                  '<div class="deg-zone-frontier"></div>' +
-                '</div>' +
-                (cmp.anchors || []).map((a) =>
-                  '<span class="deg-ruler-dot' + (closestNames.has(a.model) ? ' is-closest' : '') + '" style="left:' + Math.max(2, Math.min(98, a.score)) + '%" title="' + esc(a.model + ': ' + a.score) + '"></span>'
-                ).join('') +
-                '<div class="deg-ruler-ticks">' +
-                  '<span>' + esc(t.degZoneWeak) + '</span>' +
-                  '<span>' + esc(t.degZoneLight) + '</span>' +
-                  '<span>' + esc(t.degZoneStrong) + '</span>' +
-                  '<span>' + esc(t.degZoneFrontier) + '</span>' +
-                '</div>' +
-              '</div>' +
-              '<div>' +
-                '<div class="xs muted" style="margin-bottom:5px;font-weight:600">' + esc(t.degBenchRefTitle.replace('{n}', String((cmp.anchors || []).length))) + ' (' + esc(cmp.presetBasis) + ')</div>' +
-                '<div class="deg-ref-grid">' +
-                  rankedEntries.map((item) => {
-                    if (item.kind === 'current') {
-                      return '<span class="deg-ref-chip is-current">★ ' + esc(item.model) + ' · ' + item.score + '</span>';
-                    }
-                    const diff = Math.round((deg.overallScore - item.score) * 10) / 10;
-                    const diffTxt = (diff >= 0 ? '+' : '') + diff;
-                    return (
-                      '<span class="deg-ref-chip' + (item.isClosest ? ' is-closest' : '') + '">' +
-                        esc(item.model) + ' <strong>' + item.score + '</strong>' +
-                        (item.isClosest ? ' <span class="pill pill-accent" style="padding:0 5px;font-size:9.5px">' + esc(t.degClosestTag) + ' ' + diffTxt + '</span>' : '') +
-                      '</span>'
-                    );
-                  }).join('') +
-                '</div>' +
-              '</div>' +
-            '</div>';
           const pillarStripHtml = (deg.pillarScores || []).length > 0
             ? '<div style="margin-bottom:10px">' +
                 '<div class="xs muted" style="margin-bottom:6px;font-weight:600">' + esc(t.degPillarTitle) + (deg.suiteName ? ' · ' + esc(deg.suiteName) : '') + '</div>' +
@@ -2912,32 +2627,7 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
                 '</div>' +
               '</div>'
             : '';
-          return (
-            benchmarkHeroHtml +
-            pillarStripHtml +
-            '<div class="grid-4" style="margin-bottom:10px">' +
-              '<div class="subcard">' +
-                '<div class="xs muted">' + esc(t.degSessionProb) + '</div>' +
-                '<div class="mono" style="font-size:17px;font-weight:800;margin-top:2px;color:' + probColor + '">' + degProb + '%</div>' +
-                '<div class="xs muted mono">' + (deg.degradedSessionCount ?? 0) + '/' + sCount + ' S · 95% CI ' + sCi[0] + '–' + sCi[1] + '%</div>' +
-              '</div>' +
-              '<div class="subcard">' +
-                '<div class="xs muted">' + esc(t.degTaskFailRate) + '</div>' +
-                '<div class="mono" style="font-size:17px;font-weight:800;margin-top:2px;color:' + (tFail === 0 ? 'var(--ok)' : tFail <= 25 ? 'var(--warn)' : 'var(--fail)') + '">' + tFail + '%</div>' +
-                '<div class="xs muted mono">' + deg.passedCount + '/' + deg.totalCount + ' PASS · CI ' + tCi[0] + '–' + tCi[1] + '%</div>' +
-              '</div>' +
-              '<div class="subcard">' +
-                '<div class="xs muted">' + esc(t.degScoreSpread) + '</div>' +
-                '<div class="mono" style="font-size:16px;font-weight:700;margin-top:2px">' + (deg.minSessionScore ?? deg.overallScore) + '–' + (deg.maxSessionScore ?? deg.overallScore) + ' <span class="xs muted">(σ=' + (deg.sessionScoreStddev ?? 0) + ')</span></div>' +
-                '<div class="xs" style="margin-top:2px">' + (deg.intermittentDegradationDetected ? '<span class="pill pill-fail">' + esc(t.degIntermittentBadge) + '</span>' : '<span class="muted">' + esc(t.degStableAcross) + '</span>') + '</div>' +
-              '</div>' +
-              '<div class="subcard">' +
-                '<div class="xs muted">' + esc(t.degSessionsOverview) + ' (' + sCount + ')</div>' +
-                '<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px">' + (sessionPills || '<span class="xs muted">-</span>') + '</div>' +
-              '</div>' +
-            '</div>' +
-            aggTable
-          );
+          return roundPanel('ability') + pillarStripHtml;
         })()
       : '';
 
@@ -2959,15 +2649,14 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
           '</div>' +
         '</div>' +
 
+        (auth.fingerprintSummary ? roundPanel('fingerprint') : '') +
         '<div class="grid-2">' +
           '<div class="subcard">' +
             '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
               '<strong>' + esc(t.layer1Title) + '</strong>' +
               (auth.dubias ? '<span class="pill ' + (auth.dubias.expectedMatch === 'match' ? 'pill-ok' : auth.dubias.expectedMatch === 'mismatch' ? 'pill-fail' : 'pill-muted') + '">' + esc(auth.dubias.expectedMatch.toUpperCase()) + '</span>' : '') +
             '</div>' +
-            (auth.dubias
-              ? '<div class="xs muted mono" style="margin-bottom:6px">' + esc(t.expectedClass) + ': ' + esc(auth.dubias.expectedCategory || t.notInBank) + ' · ' + esc(t.validSamples) + ': ' + auth.dubias.usedOutputs + '</div>' + dubiasBars
-              : '<div class="xs muted">' + esc(t.notRun) + '</div>') +
+            dubiasEvidence +
             (mt
               ? '<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">' +
                   '<div style="display:flex;justify-content:space-between;align-items:center"><strong class="small">' + esc(t.mtOpenSetTitle) + '</strong>' +
@@ -3018,8 +2707,9 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
                       '</span>'
                     : '') +
                 '</div>' +
-                '<span class="pill ' + (deg.overallScore >= 55 && !deg.intermittentDegradationDetected ? 'pill-ok' : deg.overallScore >= 40 ? 'pill-warn' : 'pill-fail') + ' mono">' +
-                  deg.overallScore + '/100 (' + deg.passedCount + '/' + deg.totalCount + ' PASS · ' + (deg.sessionCount || 1) + ' Sessions)' +
+                '<span class="pill ' + (deg.overallScore == null ? 'pill-muted' : deg.overallScore >= 55 && !deg.intermittentDegradationDetected ? 'pill-ok' : deg.overallScore >= 40 ? 'pill-warn' : 'pill-fail') + ' mono">' +
+                  (deg.overallScore == null ? (LANG === 'zh' ? '数据不足' : 'Insufficient data') : deg.overallScore + '/100') + ' · ' +
+                  deg.passedCount + '/' + (deg.validCount ?? deg.totalCount) + (LANG === 'zh' ? ' 组通过' : ' passed') +
                 '</span>' +
               '</div>' +
               degMultiSessionHtml +
@@ -3542,6 +3232,10 @@ export function formatInteractiveHtmlReport(report: AuditReport, options: HtmlRe
         '</div>' +
         modelsHtml +
       '</section>';
+    root.querySelectorAll('[data-rounds]').forEach(el => {
+      const auth = report.models[Number(el.dataset.modelIndex)]?.authenticity;
+      if (auth) mountRoundReport(el, auth, el.dataset.rounds, LANG, PRINT_MODE);
+    });
     if (!PRINT_MODE) bindDynamicInputs();
   }
 

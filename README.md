@@ -34,13 +34,13 @@ Provide either an **HTTP API (`Base URL` + `API Key`)** or a **local authenticat
 - Classifies model families, inferred compatible protocols, supported reasoning effort levels, and cross-references bundled fingerprint banks.
 
 ### 2. Four-Layer Model Authenticity & Anti-Degradation Forensics
-- **Layer 1 · Active Behavioral Number Fingerprinting**: Bundles the [Dubias](https://github.com/Ikaleio/dubias) 84-model calibrated detector (Hellinger + Ordered Blocks + Positional Head + WebAssembly Shortlist Rerank v2 + pseudo-random sequence-shape gate) and the [ModelTrace](https://github.com/xqy2006/ModelTrace) v6 open-set rejection engine — 100% local offline scoring with zero external downloads.
+- **Layer 1 · Active Behavioral Number Fingerprinting**: Bundles the [Dubias](https://github.com/Ikaleio/dubias) 89-model calibrated detector (Hellinger + Ordered Blocks + Positional Head + WebAssembly Shortlist Rerank v2 + pseudo-random sequence-shape gate) and the [ModelTrace](https://github.com/xqy2006/ModelTrace) v6 open-set rejection engine — 100% local offline scoring with zero external downloads.
 - **Layer 2 · Adaptive Bayesian Tokenizer Probing**: Built-in 62-class / 72-probe Bayesian tokenizer reference bank to identify the underlying tokenizer family while measuring **hidden system-prompt injection overhead** and **baseline drift** via dual start/end baselines.
 - **Layer 3 · Protocol & Cryptographic Signature Forensics**:
   - Verifies echoed `model` / `modelVersion` consistency.
   - Runs **Anthropic Thinking Signature Tamper Verification** (replays an intact signed thinking block expecting HTTP 200, then mutates bytes in `signature` expecting strict HTTP 400 rejection — exposing proxies that silently strip thinking blocks or route to unofficial backends).
   - Measures thinking-block replay input-token accounting and detects proxy-buffered fake SSE streams.
-- **Layer 4 · Frontier Capability Tiering & Dynamic Anti-Degradation Suite**: Empirically calibrated across **619 tool-disabled (`toolCalls = 0`) live runs**, combining five authoritative public benchmarks (`Google DeepMind SimpleQA Verified`, `SuperGPQA-Hard`, `BBEH`, `ARC-AGI-2`, `LiveCodeBench v6 2025 AtCoder ARC`) with our parameterized **Dynamic v4 7-Dimension Anti-Degradation Guards** (including ~48k-token RULER temporal ledger & local Node `vm` execution). Ships in three selectable presets — **`quick`/`fast` (6 fast groups, ~40s)**, **`standard` (Golden-12, default, ~1.5–3.5m)**, and **`deep` (Balanced-14 + Full Dynamic v4 7-Dim, 21 groups)** — 100% deterministic local grading (zero LLM-as-a-Judge, zero Docker) with clean tier separation across Frontier, Strong Mid-Tier, Lightweight, and Degraded models.
+- **Layer 4 · Frontier Capability Tiering & Dynamic Anti-Degradation Suite**: Empirically calibrated across **619 tool-disabled (`toolCalls = 0`) live runs**, combining five authoritative public benchmarks (`Google DeepMind SimpleQA Verified`, `SuperGPQA-Hard`, `BBEH`, `ARC-AGI-2`, `LiveCodeBench v6 2025 AtCoder ARC`) with our parameterized **Dynamic v4 7-Dimension Anti-Degradation Guards** (including ~48k-token RULER temporal ledger & local Node `vm` execution). Ships in three selectable presets — **`quick`/`fast` (6 fast groups, 3 rounds)**, **`standard` (Golden-12, default, 4 rounds)**, and **`deep` (Balanced-14 + Full Dynamic v4 7-Dim, 21 groups, 5 rounds)** — 100% deterministic local grading (zero LLM-as-a-Judge, zero Docker) with clean tier separation across Frontier, Strong Mid-Tier, Lightweight, and Degraded models.
 
 ### 3. Multi-Protocol Compatibility Matrix (50+ Fine-Grained Probes) & Provider Fingerprinting
 - Smart Base URL normalization for any shape (`https://host/api`, `https://host/v1`, `https://host/compatible-mode/v1`, or full completion URLs).
@@ -78,24 +78,36 @@ Provide either an **HTTP API (`Base URL` + `API Key`)** or a **local authenticat
 
 ---
 
+## How capability tasks run
+
+All capability tasks, including SimpleQA, explicitly request `medium` reasoning. Local runs use the login selected by `--harness`. For an API target each question starts the official CLI in a fresh temporary home and working directory with the supplied gateway and key. Both are removed after the process exits. Other remote probes, including protocol, fingerprint, latency and stability checks, still call HTTP endpoints directly. The report records the mode, client, requested effort and setup errors under `authenticity.antiDegradation.execution`.
+
+| Remote model | Client | Required streaming endpoint |
+| --- | --- | --- |
+| GPT / o series | [Codex](https://developers.openai.com/codex/config-reference/) | `/v1/responses` |
+| Claude | [Claude Code](https://code.claude.com/docs/en/llm-gateway-rollout) | `/v1/messages` |
+| Gemini | [Antigravity CLI](https://antigravity.google/docs/gemini-api/) (`agy`) | `/v1beta/models/{model}:streamGenerateContent` |
+
+Chat Completions alone cannot serve these tasks. Unrecognized models, missing clients and failed native requests leave tasks ungraded with no direct HTTP fallback. Use `--no-degradation` to skip them. Install clients on `PATH` or set `MODEL_CHECK_CODEX_BIN`, `MODEL_CHECK_CLAUDE_BIN` and `MODEL_CHECK_AGY_BIN`. Extra HTTP headers are unsupported for remote `agy`. The `--api-format` flag does not change the capability route. The `--effort` flag applies to fingerprinting only. The provider controls the actual reasoning budget.
+
 ## Supported Targets & Model Coverage
 
 ModelCheck separates **universal auditing** (works with *any* model ID) from **active behavioral fingerprint attribution** (requires the model to be enrolled in the bundled offline reference banks):
 
 ### 1. Universal Full-Spectrum Auditing (Any Model ID)
-Every model exposed through the following interfaces supports full **protocol/harness compatibility probing**, **cross-protocol multimodal anti-silent-drop verification**, **deterministic anti-degradation benchmarking**, **streaming TTFT / TPOT / TPS measurement**, **concurrency stability stress testing**, **long-context anti-truncation boundary testing**, and **bidirectional token billing reconciliation**:
+Every model exposed through the following interfaces supports full **protocol/harness compatibility probing**, **cross-protocol multimodal anti-silent-drop verification**, **streaming TTFT / TPOT / TPS measurement**, **concurrency stability stress testing**, **long-context anti-truncation boundary testing**, and **bidirectional token billing reconciliation**:
 - **HTTP API Endpoints**: Any provider, relay, proxy, or self-hosted server speaking **OpenAI Chat Completions**, **OpenAI Responses API**, **Anthropic Messages API**, or **Google Gemini Native**.
 - **Local Authenticated CLI Harnesses**: Any model configured in local **Claude Code (`claude`)**, **Antigravity (`agy`)**, or **OpenAI Codex (`codex`)**.
 
 ### 2. Bundled Offline Authenticity & Anti-Spoofing Reference Banks
 
-Models not listed in the fingerprint banks are clearly labeled `Unlisted` and still complete all remaining capability, protocol, latency, stability, boundary, and billing checks.
+Models not listed in the fingerprint banks are clearly labeled `Unlisted` and still complete the remaining protocol, latency, stability, boundary, and billing checks.
 
-#### Dubias Behavioral Fingerprint Bank (84 Models across 16 Families — [`data/bank_meta.json`](./data/bank_meta.json))
+#### Dubias Behavioral Fingerprint Bank (89 Models across 17 Families — [`data/bank_meta.json`](./data/bank_meta.json))
 
 | Family | Count | Enrolled Models |
 | :--- | :---: | :--- |
-| **Claude** | 13 | `claude-haiku-4.5`, `claude-sonnet-4.6`, `claude-opus-4.6`, `claude-opus-4.7`, `claude-opus-4.8`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-fable-5.1`, `claude-fable-5.2`, `claude-haiku-5.5`, `claude-sonnet-5.5`, `claude-opus-5.5` |
+| **Claude** | 15 | `claude-haiku-4.5`, `claude-sonnet-4.6`, `claude-opus-4.6`, `claude-opus-4.7`, `claude-opus-4.8`, `claude-sonnet-5`, `claude-opus-5`, `claude-fable-5`, `claude-fable-5.1`, `claude-fable-5.2`, `claude-haiku-5.5`, `claude-sonnet-5.5`, `claude-opus-5.5`, `claude-sonnet-5.6`, `claude-opus-5.6` |
 | **GPT** | 13 | `gpt-4o`, `gpt-5.4`, `gpt-5.5`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6-astra`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.3-astra` |
 | **Gemini** | 12 | `gemini-2.5-pro`, `gemini-3.1-pro-preview`, `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.6-flash`, `gemini-3.7-flash`, `gemini-3.8-flash`, `gemini-4-carbon`, `gemini-4-argon`, `gemini-4-hydrogen`, `gemini-4-neon`, `gemini-helium` |
 | **DeepSeek** | 8 | `deepseek-v3.2`, `deepseek-v4-flash`, `deepseek-v4-flash-0731`, `deepseek-v4-pro`, `deepseek-v4-pro-0813`, `deepseek-v4.1-flash`, `deepseek-v4.1-flash-1017`, `deepseek-v4.1-flash-1214` |
@@ -104,15 +116,16 @@ Models not listed in the fingerprint banks are clearly labeled `Unlisted` and st
 | **Muse** | 5 | `muse-spark-1.2`, `muse-spark-1.3`, `muse-wonder`, `muse-ember`, `muse-ember-1.1` |
 | **MiMo** | 4 | `mimo-v2.5`, `mimo-v2.5-pro`, `mimo-v2.6-flash`, `mimo-v2.6-pro` |
 | **Grok** | 3 | `grok-4.5`, `grok-4.6`, `grok-4.7` |
-| **Kimi** | 3 | `kimi-k2.8-preview`, `kimi-k3`, `kimi-k3.1-pro` |
+| **Kimi** | 4 | `kimi-k2.8-preview`, `kimi-k3`, `kimi-k3.1-pro`, `kimi-k3.2-flash` |
 | **Hunyuan** | 3 | `hy4-preview`, `hy4`, `hy4-flash` |
 | **Seed** | 3 | `seed-2.0-mini`, `seed-2.0-lite`, `seed-2.1-turbo` |
 | **Step** | 2 | `step-5-preview`, `step-5` |
 | **MiniMax** | 2 | `minimax-m3.1-flash`, `minimax-m4` |
+| **Mistral** | 2 | `mistral-5-flash`, `mistral-5-nano` |
 | **SWE / Ergo** | 2 | `swe-2.1`, `ergo-1.0` |
 
-#### ModelTrace v6 Open-Set Rejection Bank (22 Models — [`data/modeltrace_bank.json`](./data/modeltrace_bank.json))
-- Covers **GPT-5.4 – GPT-6.2** (12 models) and **Claude 4.5 – Claude 5.5** (10 models) with calibrated **open-set unknown rejection** for out-of-bank models.
+#### ModelTrace v6 Open-Set Rejection Bank (23 Models — [`data/modeltrace_bank.json`](./data/modeltrace_bank.json))
+- Covers **GPT-5.4 – GPT-6.3** (13 models) and **Claude 4.5 – Claude 5.5** (10 models) with calibrated **open-set unknown rejection** for out-of-bank models.
 
 #### Adaptive Bayesian Tokenizer Bank (62 Classes across 30+ Labs — [`data/tokenizer_bank.json`](./data/tokenizer_bank.json))
 - Covers OpenAI (`o200k_base`, `cl100k_base`, etc.), Google (Gemma 1–4 / Gemini), Meta (Llama 1–4), Mistral (Tekken / SentencePiece), DeepSeek (V2–V4), Qwen (1–3.5+), Zhipu GLM (ChatGLM2–GLM-5), Moonshot Kimi (K2/K3), MiniMax, Baidu ERNIE, Tencent Hunyuan, ByteDance Seed, InternLM, Yi, Cohere, Falcon, Granite, and more.
@@ -128,13 +141,30 @@ Conventional API checkers rely on trivial sanity prompts or subjective LLM-as-a-
 
 ### 1. Selectable Preset Tiers (`quick`/`fast` · `standard` · `deep`)
 
-| Preset (`--preset`) | Suite | Calls / Graded Items | Default Rounds | Wall-Clock (4× conc.) | Coverage & Best Use Case |
+| Preset (`--preset`) | Suite | Calls / Graded Items | Default Rounds | Capability + fingerprint calls | Coverage & Best Use Case |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **`quick`** (alias **`fast`**) | **Fast-6 Rapid Core** | 6 groups / 33 items | 1 round | **~40s** | 20 `SimpleQA` + 5 `SuperGPQA-Hard` + 4 `BBEH` + `Dynamic v4` T1 Combinatorial Planning & T3 Reactive-Graph VM Counterexample. Ideal for fast smoke checks and wide screening. |
-| **`standard`** *(default)* | **Golden-12 5-Pillar Frontier** | 12 groups / 62+ items | 1 round | **~1.5–3.5m** | 5 calibrated MECE pillars: **35% SimpleQA (40Q) + 15% SuperGPQA (10Q) + 20% BBEH (8Q) + 15% ARC-AGI-2 & U1 (2) + 15% LiveCodeBench v6 & T7 48k RULER (2)**. Best speed-to-discrimination trade-off. |
-| **`deep`** | **Balanced-14 + Full Dynamic v4 7-Dim** | 21 groups / 115 items | 2 rounds | **~5–10m** | Full 60 `SimpleQA` + 10 `SuperGPQA` + 12 `BBEH` + `ARC-AGI-2` & `U1` + `LiveCodeBench` + **all 7 Dynamic v4 guards (T1–T7, zero duplication)** across independent sessions with Wilson 95% CI degradation probability estimation for forensic & mixed-pool audits. |
+| **`quick`** (alias **`fast`**) | **Fast-6 Rapid Core** | 6 groups / 33 items | 3 rounds | 18 + 9 | 20 `SimpleQA` + 5 `SuperGPQA-Hard` + 4 `BBEH` + `Dynamic v4` T1 Combinatorial Planning & T3 Reactive-Graph VM Counterexample. Ideal for fast smoke checks and wide screening. |
+| **`standard`** *(default)* | **Golden-12 5-Pillar Frontier** | 12 groups / 62+ items | 4 rounds | 48 + 12 | 5 calibrated MECE pillars: **35% SimpleQA (40Q) + 15% SuperGPQA (10Q) + 20% BBEH (8Q) + 15% ARC-AGI-2 & U1 (2) + 15% LiveCodeBench v6 & T7 48k RULER (2)**. Best speed-to-discrimination trade-off. |
+| **`deep`** | **Balanced-14 + Full Dynamic v4 7-Dim** | 21 groups / 115 items | 5 rounds | 105 + 15 | Full 60 `SimpleQA` + 10 `SuperGPQA` + 12 `BBEH` + `ARC-AGI-2` & `U1` + `LiveCodeBench` + **all 7 Dynamic v4 guards (T1–T7, zero duplication)** across independent sessions with Wilson 95% CI degradation probability estimation for forensic & mixed-pool audits. |
 
-> Override independent session rounds on any preset via `--degradation-rounds <1-10>`. Each session injects an isolated nonce, cross-index shuffles question order, and rotates parameterized dynamic seeds to defeat upstream prefix caching.
+Sessions are independent. `--question-mode repeat` keeps the same questions and parameters across rounds. Use `variant` to rotate them. Set `--degradation-rounds` and `--fingerprint-rounds` independently from 1 to 10. Dubias and ModelTrace share three fresh responses each round and vote separately. Each requires a strict majority of planned rounds. Other modules, replacements and retries add to the per-model call counts above.
+
+Timeouts apply per request. Questions in a batch share the same timer, including all 10 questions in each SimpleQA request.
+
+| Task | First output | Idle after output | Output limit (tokens) |
+| --- | ---: | ---: | ---: |
+| Basic probes, performance and stability | 90 s | 60 s | 4,096 |
+| Fingerprinting and diagnosis | 180 s | 120 s | 16,384 |
+| SuperGPQA | 300 s | 180 s | CLI controlled |
+| SimpleQA | 480 s | 240 s | CLI controlled |
+| BBEH | 480 s | 240 s | CLI controlled |
+| LiveCodeBench and Dynamic v4 T1–T7 | 600 s | 300 s | CLI controlled |
+| ARC-AGI-2 and U1 optics | 900 s | 300 s | CLI controlled |
+
+- `--timeout` overrides the first-output wait in milliseconds. Text, visible reasoning or tool arguments start the idle timer. A new high in cumulative output or reasoning tokens renews the current timer. Initial usage, repeated counts and heartbeats do not renew it. A CLI that buffers a whole answer may show its first output near completion.
+- Codex reconnect notices remain in the event history. A later `turn.completed` and a clean exit allow a recovered answer to be graded. Unresolved disconnects and explicit failures still count as errors.
+- Fingerprint and diagnosis HTTP calls may retry once with twice the budget after a confirmed cutoff, up to 65,536 tokens. Usage includes all attempts. Boundary probes keep deliberate limits. Performance and stability measure the first call. Official CLIs manage capability output limits and internal retries.
+- Wrong and malformed complete answers receive grades. Incomplete requests are ungraded. Task means are weighted only if every task has a grade and overall coverage reaches 80%. Below-threshold frequency requires two complete rounds. The 619 historical runs provide context only.
 
 ### 2. Authoritative Benchmark Provenance & Deterministic Local Verifiers
 
@@ -217,6 +247,22 @@ npm run build
 npm run install-skill   # Install global Skill pointing to this checkout
 ```
 
+### Docker and Jenkins
+
+The [Dockerfile](./Dockerfile) targets Linux AMD64 and ARM64 and includes Codex 0.180.0, Claude Code 2.1.358, agy 1.6.4, Chromium and CJK fonts. BuildKit runs all three CLIs against a loopback gateway with synthetic credentials and external networking disabled. Set the two gateway variables and `MODEL_ID` before the last command, which calls your live provider.
+
+```bash
+docker build -t model-check .
+docker run --rm --network=none --entrypoint node model-check scripts/smoke-harnesses.mjs
+mkdir -p output
+docker run --rm -e MODEL_CHECK_BASE_URL -e MODEL_CHECK_API_KEY \
+  --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/output:/output" \
+  model-check check --model "$MODEL_ID" --preset quick --lang zh \
+  --out-json audit.json --out-html audit.html
+```
+
+Use the [Jenkinsfile](./Jenkinsfile) on a trusted Linux agent with Docker. Set `MODEL_CHECK_BASE_URL` on the agent or job and store the API key as a Secret text credential named `model-check-api-key`. Supply `MODELS` as comma-separated model IDs and select `PRESET` (default `quick`). Jenkins injects the key during evaluation and archives JSON, diagnostic digest, HTML and PDF. A missing capability score for any model or a missing PDF fails the build and retains available reports.
+
 ### 1. CLI Usage — HTTP API Mode
 
 Using environment variables (`MODEL_CHECK_BASE_URL` / `MODEL_CHECK_API_KEY`) is recommended so API keys are never saved in your shell history (see [`.env.example`](./.env.example)):
@@ -225,11 +271,16 @@ Using environment variables (`MODEL_CHECK_BASE_URL` / `MODEL_CHECK_API_KEY`) is 
 export MODEL_CHECK_BASE_URL="https://api.example.com"
 export MODEL_CHECK_API_KEY="your-api-key"
 
-# 1) Discover available models
+# 1) Read the model catalog without sending generation requests
 model-check models
+model-check models --ids-only  # One complete model ID per line
+
+# Test protocols for each model. Generation charges may apply.
+model-check models --protocols
+model-check models --protocols --model-concurrency 4 --json > model-protocols.json
 
 # 2) Run a comprehensive quality audit (auto-generates BOTH HTML + sibling A4 PDF in ./output/reports/)
-# Presets: quick (alias: fast, 6 fast groups ~40s) | standard (Golden-12, default ~1.5–3.5m) | deep (Balanced-14 + Dynamic v4 7-dim)
+# Presets: quick (alias: fast, 6 fast groups 3 rounds) | standard (Golden-12, default 4 rounds) | deep (Balanced-14 + Dynamic v4 7-dim)
 # Language defaults to your OS locale (Chinese on Chinese OS, English otherwise); override with --lang zh|en
 model-check check \
   -m claude-sonnet-4-6 \
@@ -239,11 +290,12 @@ model-check check \
 # Rapid smoke audit (--preset fast is an alias for --preset quick)
 model-check check \
   --model all \
+  --model-concurrency 2 \
   --preset fast \
   --out-html all-models-audit.html \
   --out-json all-models-audit.json
 
-# Deep forensic audit (Balanced-14 + Full Dynamic v4 7-dim, default 2 independent sessions)
+# Deep forensic audit (Balanced-14 + Full Dynamic v4 7-dim, 5 rounds by default)
 model-check check -m claude-opus-5-5 --preset deep --out-html
 
 # Skip PDF or write PDF to a custom path
@@ -259,6 +311,14 @@ model-check stability \
 # 4) List saved SQLite history runs (stored in ./output/history.sqlite)
 model-check history
 ```
+
+`models` lists the models visible to the supplied key. If the gateway exposes no catalog, the command reports the problem and stops. With `--protocols`, it sends four short text requests per unique model to test OpenAI Chat (`openai`), OpenAI Responses (`responses`), Anthropic Messages (`anthropic`) and Gemini Native (`gemini`). Each request caps output at 32 tokens. Specific parameter, authentication or path mismatches can trigger a fallback request. Both modes accept `-b <base-url> -k <api-key>` and run independently of an audit.
+
+In `--json` output, `models[].inferredProtocols` contains name-based hints. Protocol testing adds `supportedProtocols` for protocols that returned valid text, plus `protocolChecks` with each outcome, endpoint, HTTP status, latency and error. Rate limits, timeouts and unexpected response formats are marked `unknown`. An empty `supportedProtocols` means no protocol was confirmed in this run.
+
+**Model concurrency** is configurable with `--model-concurrency` (1–8). Protocol discovery checks up to 3 models at once by default, testing each model's four protocols in sequence. Both `check` and `stability` default to 2 models at once. Each free slot starts the next model, and reports keep the selected order. Use 1 to measure latency or rate limits for each model in isolation.
+
+Each model has its own burst width. With `stability --model-concurrency 2 --concurrency 3`, overlapping waves can send 6 requests at once. Use `--stability-concurrency` to set the per-model burst width in a full audit.
 
 ### 2. CLI Usage — Local Authenticated Harness Mode (`claude` / `agy` / `codex`)
 
@@ -298,6 +358,16 @@ npm run dev
 
 Open `http://127.0.0.1:4789` in your browser to switch between HTTP API and Local Harness modes, monitor live SSE progress, inspect every probe's assertions and redacted HTTP evidence, browse local audit history, and export JSON / Markdown / interactive HTML / A4 PDF reports.
 
+In HTTP API mode, enter the Base URL and API key, then choose **获取模型列表** for the catalog or **获取模型 + 协议** for protocol checks. You can stop checks in progress, filter by verified protocol, expand a row for details and export the filtered list as JSON.
+
+To use the local API, send JSON to `POST /api/discover`. Omit `probeProtocols` for a catalog lookup or set it to the boolean `true` for live checks. The response matches the CLI's `--json` output.
+
+```json
+{ "baseUrl": "https://api.example.com/v1", "apiKey": "your-api-key", "probeProtocols": true, "modelConcurrency": 3 }
+```
+
+The web UI has separate model limits for protocol discovery and audits. Both `POST /api/discover` and `POST /api/audits` accept an integer `modelConcurrency` (1–8). Catalog-only lookups skip protocol testing.
+
 ---
 
 ## Runtime Outputs & Directory Layout
@@ -321,7 +391,7 @@ output/                          # Ignored by Git (configurable via MODEL_CHECK_
 
 ## Security & Privacy
 
-- **In-Memory Only Credentials**: API keys are never written to disk, SQLite history, or exported reports.
+- Remote capability keys are passed in the child environment. Use trusted workers and restrict access to process environments, container configuration and reports.
 - **Automatic Deep Redaction**: All authentication headers (`Authorization`, `x-api-key`, `x-goog-api-key`, `api-key`, `Cookie`, `Set-Cookie`, `Proxy-Authorization`) are masked to `[REDACTED]` (preserving only the scheme prefix such as `Bearer [REDACTED]`) with zero key fragments exposed. Sensitive URL query parameters (`key`, `api_key`, `token`, etc.) and any occurrence of the key echoed in upstream errors, response headers, or body previews are automatically scrubbed.
 - **Sanitized Base URLs**: Embedded URL credentials are rejected and query strings are stripped before persisting `baseUrl` into reports.
 - **Git Hygiene**: `.env`, `.env.*` (except `.env.example`), `output/`, `reports/`, `.model-check/`, and `*.sqlite*` are excluded in [`.gitignore`](./.gitignore).
@@ -347,7 +417,7 @@ output/                          # Ignored by Git (configurable via MODEL_CHECK_
 │       ├── pdf-reporter.ts      # Headless Chrome A4 PDF generator
 │       ├── reporters.ts         # Terminal ANSI & Markdown report formatters
 │       ├── harness/             # Local Claude Code / AGY / Codex CLI runners & fail-fast preflight
-│       ├── fingerprint/         # Dubias 84-model, ModelTrace v6, Bayesian tokenizer
+│       ├── fingerprint/         # Dubias 89-model, ModelTrace v6, Bayesian tokenizer
 │       ├── intelligence/        # Tiered industry benchmark & Dynamic v4 7-dim anti-degradation engine (Node VM)
 │       ├── protocol/            # OpenAI Chat/Responses, Anthropic, Gemini, Provider FP
 │       ├── performance/         # Streaming TTFT / TPOT / ITL / TPS benchmark

@@ -1,3 +1,4 @@
+import { budgets } from '../evaluation-policy.js';
 import type { AssertionResult, ProtocolProbeResult } from '../types.js';
 import { executeInstrumentedRequest } from '../http-client.js';
 import {
@@ -42,7 +43,7 @@ export async function runGeminiNativeSuite(
     headers: { ...baseHeaders, Accept: 'application/json' },
     body: {
       contents: [{ role: 'user', parts: [{ text: 'Reply with exactly the two letters: OK' }] }],
-      generationConfig: { maxOutputTokens: 64 },
+      generationConfig: { maxOutputTokens: budgets.basic.maxTokens },
     },
     apiKeyToRedact: ctx.apiKey,
     timeoutMs: ctx.timeoutMs,
@@ -59,7 +60,7 @@ export async function runGeminiNativeSuite(
       headers: { ...baseHeaders, Accept: 'application/json' },
       body: {
         contents: [{ role: 'user', parts: [{ text: 'Reply with exactly the two letters: OK' }] }],
-        generationConfig: { maxOutputTokens: 64 },
+        generationConfig: { maxOutputTokens: budgets.basic.maxTokens },
       },
       apiKeyToRedact: ctx.apiKey,
       timeoutMs: ctx.timeoutMs,
@@ -112,7 +113,7 @@ export async function runGeminiNativeSuite(
       headers: { ...baseHeaders, Accept: 'text/event-stream' },
       body: {
         contents: [{ role: 'user', parts: [{ text: 'Write 3 short sentences explaining how HTTP/2 multiplexing works.' }] }],
-        generationConfig: { maxOutputTokens: 1024 },
+        generationConfig: { maxOutputTokens: budgets.basic.maxTokens },
       },
       apiKeyToRedact: ctx.apiKey,
       timeoutMs: ctx.timeoutMs,
@@ -152,7 +153,7 @@ export async function runGeminiNativeSuite(
           { role: 'model', parts: [{ text: '[GEM_SYS] Remembered token DELTA-308.' }] },
           { role: 'user', parts: [{ text: 'Repeat the token.' }] },
         ],
-        generationConfig: { maxOutputTokens: 64 },
+        generationConfig: { maxOutputTokens: budgets.basic.maxTokens },
       },
       apiKeyToRedact: ctx.apiKey,
       timeoutMs: ctx.timeoutMs,
@@ -186,7 +187,7 @@ export async function runGeminiNativeSuite(
       body: {
         contents: [{ role: 'user', parts: [{ text: 'Order TR-2048 is shipped. Extract order_id and status.' }] }],
         generationConfig: {
-          maxOutputTokens: 128,
+          maxOutputTokens: budgets.basic.maxTokens,
           responseMimeType: 'application/json',
           responseSchema: {
             type: 'OBJECT',
@@ -247,7 +248,7 @@ export async function runGeminiNativeSuite(
       body: {
         contents: [{ role: 'user', parts: [{ text: 'Call lookup_order for order_id TR-2048.' }] }],
         tools,
-        generationConfig: { maxOutputTokens: 256 },
+        generationConfig: { maxOutputTokens: budgets.basic.maxTokens },
       },
       apiKeyToRedact: ctx.apiKey,
       timeoutMs: ctx.timeoutMs,
@@ -287,7 +288,7 @@ export async function runGeminiNativeSuite(
             { role: 'user', parts: [{ functionResponse: fnResp }] },
           ],
           tools,
-          generationConfig: { maxOutputTokens: 180 },
+          generationConfig: { maxOutputTokens: budgets.basic.maxTokens },
         },
         apiKeyToRedact: ctx.apiKey,
         timeoutMs: ctx.timeoutMs,
@@ -335,7 +336,7 @@ export async function runGeminiNativeSuite(
             ],
           },
         ],
-        generationConfig: { maxOutputTokens: 384 },
+        generationConfig: { maxOutputTokens: budgets.basic.maxTokens },
       },
       apiKeyToRedact: ctx.apiKey,
       timeoutMs: ctx.timeoutMs,
@@ -392,7 +393,7 @@ export async function runGeminiNativeSuite(
               ],
             },
           ],
-          generationConfig: { maxOutputTokens: 512 },
+          generationConfig: { maxOutputTokens: budgets.basic.maxTokens },
         },
         apiKeyToRedact: ctx.apiKey,
         timeoutMs: ctx.timeoutMs,
@@ -437,7 +438,7 @@ export async function runGeminiNativeSuite(
               ],
             },
           ],
-          generationConfig: { maxOutputTokens: 384 },
+          generationConfig: { maxOutputTokens: budgets.basic.maxTokens },
         },
         apiKeyToRedact: ctx.apiKey,
         timeoutMs: ctx.timeoutMs,
