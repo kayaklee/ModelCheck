@@ -3,7 +3,7 @@
 set -eu
 umask 077
 unset API_KEY MODEL_CHECK_API_KEY
-revision=9f9e7401538387dcabfa0851ef3bfae139b42860
+revision=3231a99c1662b79a58c3a76d164baf4adfdec43f
 prefix=/home/jenkins/agent/model-check
 release="$prefix/$revision"
 if [ -f "$release/ready" ]; then
@@ -25,7 +25,7 @@ fetch https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.gz node.tgz \
 tar -xzf node.tgz -C runtime --strip-components=1
 export PATH="$stage/runtime/bin:$stage/clients/node_modules/.bin:$PATH"
 fetch "https://codeload.github.com/kayaklee/ModelCheck/tar.gz/$revision" app.tgz \
-  61a891a33e415a88ee61c25d8be807847fc9dcf9103aa9adfb7121929b74bcf5
+  bcb8f74dc5240bf34af42e3bc7bc6012ed4fb6746e8929a6997ff4b91396fedb
 tar -xzf app.tgz -C app --strip-components=1
 export npm_config_cache="$stage/npm-cache"
 (
