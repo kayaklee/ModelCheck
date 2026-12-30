@@ -1,0 +1,26 @@
+# Dependencies & build output
+node_modules/
+dist/
+coverage/
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+*.local
+
+# Runtime artifacts & generated reports
+output/
+reports/
+.model-check/
+model-check-report-*.html
+model-check-stability-*.html
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Logs & OS junk
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

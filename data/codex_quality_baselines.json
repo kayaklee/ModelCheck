@@ -1,0 +1,45 @@
+{
+  "source": "sub-club c25419f · P2_grid_dp",
+  "limits": {
+    "reasoningTokens": 180,
+    "reasoningRatio": 0.60,
+    "summaryChars": 45,
+    "encryptedContentBytes": 4500
+  },
+  "baselines": [
+    {
+      "model": "gpt-6-astra",
+      "source": "web/src/extensions/codex-quality/CodexQualityPage.tsx",
+      "normal": {
+        "reasoningTokens": [88, 128],
+        "reasoningRatio": [0.34, 0.43],
+        "summaryChars": [24, 30],
+        "encryptedKB": [3.5, 3.7]
+      },
+      "degraded": {
+        "reasoningTokens": [313, 447],
+        "reasoningRatio": [0.75, 0.87],
+        "summaryChars": [97, 126],
+        "encryptedKB": [5.7, 6.9]
+      }
+    },
+    {
+      "model": "gpt-6.2-astra",
+      "source": "docs/investigations/codex-degradation.md §1.1",
+      "normal": {
+        "reasoningTokens": [41, 59],
+        "reasoningRatio": [0.16, 0.20],
+        "summaryChars": [0, 36],
+        "encryptedKB": [3.0, 3.2],
+        "latencySeconds": [7.8, 10.8]
+      },
+      "degraded": {
+        "reasoningTokens": [312, 466],
+        "reasoningRatio": [0.72, 0.86],
+        "summaryChars": [88, 123],
+        "encryptedKB": [5.6, 7.3],
+        "latencySeconds": [24, 35]
+      }
+    }
+  ]
+}

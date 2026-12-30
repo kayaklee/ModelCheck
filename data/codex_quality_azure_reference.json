@@ -1,0 +1,94 @@
+{
+  "source": "Azure OpenAI",
+  "date": "2026-12-29",
+  "question": "P2_grid_dp-1",
+  "effort": "high",
+  "models": {
+    "gpt-6.2-astra": [
+      {
+        "reasoningTokens": 74,
+        "outputTokens": 286,
+        "summaryChars": 398,
+        "encryptedContentBytes": 3044,
+        "latencyMs": 4890.57,
+        "ttftMs": 3886.51,
+        "tpotMs": 4.57
+      },
+      {
+        "reasoningTokens": 94,
+        "outputTokens": 330,
+        "summaryChars": 508,
+        "encryptedContentBytes": 3172,
+        "latencyMs": 7217.58,
+        "ttftMs": 6472.21,
+        "tpotMs": 3.05
+      },
+      {
+        "reasoningTokens": 73,
+        "outputTokens": 290,
+        "summaryChars": 0,
+        "encryptedContentBytes": 3000,
+        "latencyMs": 5528.37,
+        "ttftMs": 4314.39,
+        "tpotMs": 5.5
+      }
+    ],
+    "gpt-6.2-sol": [
+      {
+        "reasoningTokens": 87,
+        "outputTokens": 262,
+        "summaryChars": 0,
+        "encryptedContentBytes": 3236,
+        "latencyMs": 4065.12,
+        "ttftMs": 3217.95,
+        "tpotMs": 4.6
+      },
+      {
+        "reasoningTokens": 102,
+        "outputTokens": 250,
+        "summaryChars": 0,
+        "encryptedContentBytes": 3428,
+        "latencyMs": 3237.37,
+        "ttftMs": 2702.33,
+        "tpotMs": 3.12
+      },
+      {
+        "reasoningTokens": 104,
+        "outputTokens": 116,
+        "summaryChars": 0,
+        "encryptedContentBytes": 3448,
+        "latencyMs": 2873.76,
+        "ttftMs": 2664.53
+      }
+    ],
+    "gpt-6.3-astra": [
+      {
+        "reasoningTokens": 55,
+        "outputTokens": 366,
+        "summaryChars": 0,
+        "encryptedContentBytes": 2828,
+        "latencyMs": 19374.28,
+        "ttftMs": 14013.05,
+        "tpotMs": 17.2
+      },
+      {
+        "reasoningTokens": 46,
+        "outputTokens": 353,
+        "summaryChars": 0,
+        "encryptedContentBytes": 2724,
+        "latencyMs": 25104.05,
+        "ttftMs": 20031.53,
+        "tpotMs": 16.49
+      },
+      {
+        "reasoningTokens": 36,
+        "outputTokens": 374,
+        "summaryChars": 0,
+        "encryptedContentBytes": 2680,
+        "latencyMs": 25653,
+        "ttftMs": 19765.43,
+        "tpotMs": 17.4
+      }
+    ]
+  }
+}

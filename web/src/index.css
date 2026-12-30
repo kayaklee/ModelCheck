@@ -1,0 +1,43 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg: #f8fafc;
+    --surface: #ffffff;
+    --surface-subtle: #f1f5f9;
+    --border: #e2e8f0;
+    --fg: #0f172a;
+    --muted: #64748b;
+    --accent: #2563eb;
+  }
+
+  .dark {
+    --bg: #090d16;
+    --surface: #111827;
+    --surface-subtle: #0d1320;
+    --border: #1e293b;
+    --fg: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #3b82f6;
+  }
+
+  body {
+    background-color: var(--bg);
+    color: var(--fg);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+.mc-surface {
+  background-color: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.mc-subtle {
+  background-color: var(--surface-subtle);
+  border: 1px solid var(--border);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

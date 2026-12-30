@@ -1,0 +1,169 @@
+{
+  "startedOn": "2026-12-25",
+  "finishedOn": "2026-12-26",
+  "timeZone": "Asia/Shanghai",
+  "harness": "agy",
+  "version": "1.6.4",
+  "effort": "medium",
+  "preset": "standard",
+  "questionMode": "repeat",
+  "bank": "industry-bank-v1",
+  "rounds": 4,
+  "groups": [
+    { "id": "ind.sqa_b1", "weight": 8.75, "variantId": "sqa-s1-b1" },
+    { "id": "ind.sqa_b2", "weight": 8.75, "variantId": "sqa-s1-b2" },
+    { "id": "ind.sqa_b3", "weight": 8.75, "variantId": "sqa-s1-b3" },
+    { "id": "ind.sqa_b4", "weight": 8.75, "variantId": "sqa-s1-b4" },
+    { "id": "ind.supergpqa_b1", "weight": 7.5, "variantId": "sgpqa-s1-b1" },
+    { "id": "ind.supergpqa_b2", "weight": 7.5, "variantId": "sgpqa-s1-b2" },
+    { "id": "ind.bbeh_disamb_causal", "weight": 10, "variantId": "bbeh-disamb_causal-s1" },
+    { "id": "ind.bbeh_movie_hyper", "weight": 10, "variantId": "bbeh-movie_hyper-s1" },
+    { "id": "ind.arc2_faa9f03d", "weight": 7.5, "variantId": "arc2-faa9f03d-s1" },
+    { "id": "dyn.arc_4optics", "weight": 7.5, "variantId": "u1-optics-s1" },
+    { "id": "ind.lcb_arc193_b", "weight": 7.5, "variantId": "lcb-arc193_b-s1" },
+    { "id": "dyn.long_context_multihop", "weight": 7.5, "variantId": "t7-v4-s1" }
+  ],
+  "models": [
+    {
+      "model": "gemini-4-hydrogen-medium",
+      "weightedScore": 68.3,
+      "roundScores": [69, 67, 69, 68],
+      "scores": {
+        "ind.sqa_b1": [80, 80, 80, 70],
+        "ind.sqa_b2": [70, 70, 70, 70],
+        "ind.sqa_b3": [60, 60, 60, 60],
+        "ind.sqa_b4": [40, 40, 30, 30],
+        "ind.supergpqa_b1": [100, 100, 100, 100],
+        "ind.supergpqa_b2": [100, 100, 100, 100],
+        "ind.bbeh_disamb_causal": [50, 50, 75, 50],
+        "ind.bbeh_movie_hyper": [50, 50, 50, 50],
+        "ind.arc2_faa9f03d": [0, 0, 0, 0],
+        "dyn.arc_4optics": [100, 73, 73, 100],
+        "ind.lcb_arc193_b": [100, 100, 100, 100],
+        "dyn.long_context_multihop": [100, 100, 100, 100]
+      },
+      "recoveredGroups": [
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    {
+      "model": "gemini-4-neon-medium",
+      "weightedScore": 82.1,
+      "roundScores": [84, 81, 82, 81],
+      "scores": {
+        "ind.sqa_b1": [80, 80, 80, 80],
+        "ind.sqa_b2": [90, 80, 80, 80],
+        "ind.sqa_b3": [60, 60, 70, 60],
+        "ind.sqa_b4": [70, 80, 80, 80],
+        "ind.supergpqa_b1": [100, 100, 100, 100],
+        "ind.supergpqa_b2": [100, 100, 100, 100],
+        "ind.bbeh_disamb_causal": [75, 50, 50, 50],
+        "ind.bbeh_movie_hyper": [50, 50, 50, 50],
+        "ind.arc2_faa9f03d": [100, 100, 100, 100],
+        "dyn.arc_4optics": [100, 100, 100, 100],
+        "ind.lcb_arc193_b": [100, 100, 100, 100],
+        "dyn.long_context_multihop": [100, 100, 100, 100]
+      },
+      "recoveredGroups": [
+        [],
+        [],
+        [],
+        [
+          "ind.sqa_b1",
+          "ind.sqa_b2",
+          "ind.sqa_b3",
+          "ind.supergpqa_b2",
+          "ind.bbeh_disamb_causal",
+          "dyn.arc_4optics",
+          "ind.lcb_arc193_b",
+          "dyn.long_context_multihop"
+        ]
+      ]
+    },
+    {
+      "model": "gemini-4-carbon-medium",
+      "weightedScore": 79.2,
+      "roundScores": [84, 75, 83, 75],
+      "scores": {
+        "ind.sqa_b1": [80, 80, 80, 80],
+        "ind.sqa_b2": [80, 80, 70, 70],
+        "ind.sqa_b3": [60, 50, 50, 70],
+        "ind.sqa_b4": [50, 50, 60, 40],
+        "ind.supergpqa_b1": [100, 100, 100, 100],
+        "ind.supergpqa_b2": [100, 100, 100, 100],
+        "ind.bbeh_disamb_causal": [50, 50, 50, 50],
+        "ind.bbeh_movie_hyper": [100, 100, 100, 100],
+        "ind.arc2_faa9f03d": [100, 0, 100, 0],
+        "dyn.arc_4optics": [100, 100, 100, 100],
+        "ind.lcb_arc193_b": [100, 100, 100, 100],
+        "dyn.long_context_multihop": [100, 100, 100, 100]
+      },
+      "recoveredGroups": [
+        [
+          "ind.bbeh_movie_hyper"
+        ],
+        [
+          "ind.sqa_b1",
+          "ind.sqa_b3",
+          "ind.sqa_b4",
+          "ind.supergpqa_b1",
+          "ind.supergpqa_b2",
+          "ind.bbeh_disamb_causal",
+          "ind.bbeh_movie_hyper",
+          "ind.arc2_faa9f03d",
+          "dyn.arc_4optics",
+          "ind.lcb_arc193_b",
+          "dyn.long_context_multihop"
+        ],
+        [
+          "ind.sqa_b1",
+          "ind.sqa_b2",
+          "ind.sqa_b3",
+          "ind.sqa_b4",
+          "ind.supergpqa_b1",
+          "ind.supergpqa_b2",
+          "ind.bbeh_disamb_causal",
+          "ind.bbeh_movie_hyper",
+          "ind.arc2_faa9f03d",
+          "dyn.arc_4optics",
+          "ind.lcb_arc193_b",
+          "dyn.long_context_multihop"
+        ],
+        [
+          "ind.sqa_b1",
+          "ind.sqa_b2",
+          "ind.sqa_b3",
+          "ind.sqa_b4",
+          "ind.supergpqa_b1",
+          "ind.supergpqa_b2",
+          "ind.bbeh_disamb_causal",
+          "ind.bbeh_movie_hyper",
+          "ind.arc2_faa9f03d",
+          "dyn.arc_4optics",
+          "ind.lcb_arc193_b",
+          "dyn.long_context_multihop"
+        ]
+      ],
+      "extendedWait": [
+        {
+          "session": 1,
+          "id": "ind.bbeh_movie_hyper",
+          "timeoutMs": 1200000
+        },
+        {
+          "session": 2,
+          "id": "ind.bbeh_movie_hyper",
+          "timeoutMs": 1200000
+        },
+        {
+          "session": 4,
+          "id": "ind.bbeh_movie_hyper",
+          "timeoutMs": 1200000
+        }
+      ]
+    }
+  ]
+}

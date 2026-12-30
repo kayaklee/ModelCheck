@@ -1,0 +1,76 @@
+/* Loaded only in the archived report's noscript block. */
+.topbar, #back-to-top, #mc-tooltip { display: none }
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  background: #f4f6f9;
+  color: #192b40;
+  font: 15px/1.65 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.report { max-width: 1160px; margin: auto; padding: 32px 24px; overflow-wrap: anywhere }
+header, section, article {
+  padding: 22px 26px;
+  margin-bottom: 20px;
+  border-radius: 14px;
+  border: 1px solid #dce3ec;
+  background: #fff;
+  scroll-margin-top: 16px;
+}
+header { background: #102942; border-color: #102942; color: white }
+.brandline, .metrics, .heading, footer { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 22px }
+.brandline { color: #7be8cf; font-weight: 700; gap: 12px }
+.brandline span { text-transform: uppercase; font: 600 12px/1.5 monospace; letter-spacing: .1em }
+h1, h2, h3 { line-height: 1.3; margin: 0 0 16px; font-weight: 650 }
+h1 { margin: 12px 0 0; font-size: 28px }
+h2 { font-size: 21px }
+h3 { font-size: 18px; margin: 0 }
+header p, .metrics { color: #ccdae8; font-size: 14px }
+.metrics { padding-top: 12px; margin-top: 18px; border-top: 1px solid #365069 }
+.metrics b { color: white; font-size: 19px }
+.capability-overview { margin-top: 16px; display: flex; gap: 12px 28px; flex-wrap: wrap; align-items: center }
+.capability-overview span { display: block; color: #ccdae8; font-size: 13px }
+.capability-overview a, .capability-overview div:first-child b { color: #7be8cf }
+.heading { justify-content: space-between; margin-bottom: 12px }
+strong { color: #076853; white-space: nowrap }
+a { color: #145eaf; text-underline-offset: 3px }
+a:hover, summary:hover { color: #004082; text-decoration: underline }
+:focus-visible, article:target { outline: 2px solid #2d79b4; outline-offset: 2px }
+.notice, .missing { color: #9b4d00; font-weight: 600 }
+.notice { padding: 10px 14px; background: #fff6e6; border-radius: 8px }
+p, ul { margin: 10px 0 14px }
+ul { padding-left: 1.35em }
+li + li { margin-top: 5px }
+details { border-top: 1px solid #e1e7ee }
+summary { padding: 11px 0; cursor: pointer; font-weight: 600; color: #264969 }
+details[open] > summary { color: #056450 }
+.body { padding: 0 0 12px 18px }
+.body > :first-child { margin-top: 0 }
+.scroll { overflow-x: auto; margin: 8px 0; border: 1px solid #e1e7ee; border-radius: 8px }
+table { width: 100%; border-collapse: collapse; font-size: 14px; text-align: left }
+th, td { padding: 10px 12px; vertical-align: top; white-space: pre-wrap; min-width: 5em }
+thead { color: #4b6077; background: #edf2f7 }
+thead th, #comparison td { white-space: nowrap }
+tbody tr + tr { border-top: 1px solid #e6ebf1 }
+tbody tr:nth-child(even) { background: #f8fafc }
+tbody tr:hover { background: #ecf6fc }
+td:last-child { min-width: 11em; max-width: 42em }
+#comparison td { min-width: auto }
+.back { display: inline-block; font-size: 14px; margin-top: 10px }
+footer { justify-content: center }
+@media (max-width: 660px) {
+  .report { padding: 14px 10px }
+  header, section, article { padding: 16px 14px }
+  .body { padding-left: 5px }
+  h1 { font-size: 23px }
+  th, td { padding: 8px }
+  #comparison th:first-child { min-width: 12em }
+}
+.endpoint code { margin-left: 6px; color: white; font-weight: 600; font-size: 15px }
+.ability-grid { font-variant-numeric: tabular-nums; font-size: 13px }
+.ability-grid :is(td,th) { min-width: auto; text-align: center; padding: 8px; white-space: pre-line }
+.ability-grid :is(td,th):is(:nth-child(2),:last-child) { text-align: left; min-width: 11em }
+.ability-grid td:nth-child(2) { font-family: ui-monospace, monospace }
+.ability-grid td:nth-child(3) { font-weight: 700 }
+.ability-grid .measured { color: #005c51; background: #dff7f0; font-weight: 600 }
+.ability-grid .measured td:first-child { box-shadow: inset 3px 0 #00826e }
